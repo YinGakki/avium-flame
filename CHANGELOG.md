@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## v5.0-candidate — 2026-11-29
+第五版候选包已编译成功，等待真机确认后定版。ROM 产物不写入 GitHub 仓库。
+
+- **编译**：\`BUILD END rc=0 @ 2026-11-29 14:31:12\`，产物 AviumUI-16.2.2-flame-20261129_061442-Unofficial-GMS.zip（2.1G）。
+- **新增 LocalSend 1.19.0**：预置 system_ext/app/LocalSend，保留官方签名（so 未压缩，走常规 preprocessed 校验）。
+- **新增 MusicFree 1.0.0-beta.4**：预置 system_ext/app/MusicFree，保留原签名；其 28 个 JNI so 为压缩存放，需 \`skip_preprocessed_apk_checks: true\`。
+- **默认订阅源**：首次开机由 avium-musicfree-source.sh 用 musicfree://install 深链导入「常见六平台」（QQ音乐/酷我/酷狗/咪咕/网易云/汽水），写标记防重复。
+- **空间**：system_ext 增约 71MB，super 单槽 4.54GiB 余量约 177MB。
+
+
 ## v4.0-candidate — 2026-11-28
 第四版候选包已编译成功，等待真机确认后定版。ROM 产物不写入 GitHub 仓库。
 
