@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## v6.0 — 2026-11-30（已真机确认可开机）
+第六版，2026-12-01 经真机刷入确认正常开机，定为正式版本。ROM 产物不写入 GitHub 仓库。
+
+- **产物**：AviumUI-16.2.2-flame-20261129_230536-Unofficial-GMS.zip（2138.0 MB）
+  - sha256 `a61b2cf2bbd90ed9f6ad920630cd2bbfac55753d334ba47c2017c213c07d2766`
+  - boot.img sha256 `7a1e22ec615388083b2011de015a219226e9d320975e3be5f3e3893d3cb44ce0`
+  - dtbo.img sha256 `51fa3618403904fc1711b6fa22b5d58403009457d43cd07699a72e4142918647`
+- **编译**：`BUILD END rc=0 @ 2026-11-30 07:21:39`，耗时 16m37s。
+- **Updater 编入 ROM**：解除 AVIUM_IS_OFFICIAL 门控，Unofficial 版也包含 Updater（system_ext/priv-app，platform 签名）。
+- **自建 OTA**：Updater 服务器地址改为 https://relay.ying.host/ota/{device}/{flavor}.json（{device}=flame、{flavor}=gms），实测 200 返回正常。
+- **订阅源导入通知**：avium-musicfree-source.sh 在导入成功/失败时通过 `cmd notification post` 提示。
+- 沿用 v5 内容：SukiSU 管理器、LocalSend 1.19.0、MusicFree 1.0.0-beta.4 及默认订阅源。
+
 ## v5.0-candidate — 2026-11-29
 第五版候选包已编译成功，等待真机确认后定版。ROM 产物不写入 GitHub 仓库。
 

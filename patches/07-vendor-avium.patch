@@ -1,7 +1,7 @@
 From 8e157643fd96d0a6586a8fbb223675e9d2c82351 Mon Sep 17 00:00:00 2001
 From: builder <b@x>
 Date: Wed, 25 Nov 2026 21:17:35 +0800
-Subject: [PATCH 01/16] avium: add aviumctl root boot-switch (init service +
+Subject: [PATCH 01/17] avium: add aviumctl root boot-switch (init service +
  sepolicy)
 
 Change-Id: I2bea4107878002a4259563fc8432c1476a06f4de
@@ -86,7 +86,7 @@ index 3a64af2..ac29491 100644
 From 096e6dac1ba2e8b0f8793c66e3ccd74e7a7e7e10 Mon Sep 17 00:00:00 2001
 From: builder <b@x>
 Date: Wed, 25 Nov 2026 21:44:27 +0800
-Subject: [PATCH 02/16] avium: aviumctl switch reads boot images from
+Subject: [PATCH 02/17] avium: aviumctl switch reads boot images from
  /data/avium
 
 Change-Id: I2032feed3279acc1525010418b553b8d0233c95f
@@ -111,7 +111,7 @@ index a1d8a8b..a4600c1 100644
 From 1744829a0c96e2de47bd93654530a008a6340d43 Mon Sep 17 00:00:00 2001
 From: builder <b@x>
 Date: Thu, 26 Nov 2026 16:04:50 +0800
-Subject: [PATCH 03/16] avium: trigger root boot switch on runtime property
+Subject: [PATCH 03/17] avium: trigger root boot switch on runtime property
 
 Change-Id: Ie94f521c896ba1b9bcf192028b719650a4c3b6f0
 ---
@@ -144,7 +144,7 @@ index ac5beae..876978e 100644
 From 3bd5b95cc08498e4541c21975632d3f1e229baaf Mon Sep 17 00:00:00 2001
 From: builder <b@x>
 Date: Thu, 26 Nov 2026 16:07:08 +0800
-Subject: [PATCH 04/16] avium: read boot images from unencrypted data path
+Subject: [PATCH 04/17] avium: read boot images from unencrypted data path
 
 Change-Id: I63a5ed4064f28ad451820d09e83d02493abf27dd
 ---
@@ -173,7 +173,7 @@ index a4600c1..70b1fbd 100644
 From 4677aa098dd6cd7b9b809c3df3b13bff09922566 Mon Sep 17 00:00:00 2001
 From: builder <b@x>
 Date: Thu, 26 Nov 2026 16:22:16 +0800
-Subject: [PATCH 05/16] avium: package boot switch images into system_ext
+Subject: [PATCH 05/17] avium: package boot switch images into system_ext
 
 Change-Id: Ia110c2d1463daac5928851315f9de3a8fef2f96d
 ---
@@ -222,7 +222,7 @@ Binary files /dev/null and b/prebuilt/common/etc/avium/boot/boot_ksu.img differ
 From cc544b61c809c1a4781f780df602a769fd65a483 Mon Sep 17 00:00:00 2001
 From: builder <b@x>
 Date: Thu, 26 Nov 2026 20:29:23 +0800
-Subject: [PATCH 06/16] avium: implement real VoLTE MBN switch
+Subject: [PATCH 06/17] avium: implement real VoLTE MBN switch
 
 Change-Id: I179999f20b4e9a1fb2d61cece6a1f84dd2cb6653
 ---
@@ -1662,7 +1662,7 @@ index 876978e..c2b0843 100644
 From 140b0cf9e37ec6f61529f173c8e958e2b3a3160c Mon Sep 17 00:00:00 2001
 From: builder <b@x>
 Date: Thu, 26 Nov 2026 21:56:49 +0800
-Subject: [PATCH 07/16] avium: add GPhotos Zygisk module switch
+Subject: [PATCH 07/17] avium: add GPhotos Zygisk module switch
 
 Change-Id: I693aac011fe53785af939b21f137ec688d630aa2
 ---
@@ -2067,7 +2067,7 @@ index c2b0843..a69f3b2 100644
 From 2193401367575a94f22d8c5439cdc4b6f08c1d0a Mon Sep 17 00:00:00 2001
 From: avium-builder <builder@localhost>
 Date: Thu, 26 Nov 2026 23:09:42 +0800
-Subject: [PATCH 08/16] Revert "avium: add GPhotos Zygisk module switch"
+Subject: [PATCH 08/17] Revert "avium: add GPhotos Zygisk module switch"
 
 This reverts commit 140b0cf9e37ec6f61529f173c8e958e2b3a3160c.
 ---
@@ -2472,7 +2472,7 @@ index a69f3b2..c2b0843 100644
 From 1bcb9ea74c80f3d80e91a76aa17af3e36b917568 Mon Sep 17 00:00:00 2001
 From: builder <b@x>
 Date: Thu, 26 Nov 2026 23:15:26 +0800
-Subject: [PATCH 09/16] avium: package VoLTE switch script into system_ext
+Subject: [PATCH 09/17] avium: package VoLTE switch script into system_ext
 
 Change-Id: If6b8c106c2ab641d361fd12567d630dd1e6f6f07
 ---
@@ -2494,7 +2494,7 @@ index 000e741..26f0ffe 100644
 From 0eff900c5d149fcbff920d9a0997eb410effad85 Mon Sep 17 00:00:00 2001
 From: builder <b@x>
 Date: Fri, 27 Nov 2026 03:45:33 +0800
-Subject: [PATCH 10/16] avium: fix VoLTE sepolicy type for system_ext
+Subject: [PATCH 10/17] avium: fix VoLTE sepolicy type for system_ext
 
 Change-Id: If058df4dd9f406a4ef74e7e34a30a127f6157701
 ---
@@ -2520,7 +2520,7 @@ index 500d0a8..16fa041 100644
 From ae6b9b74727fedeb8ed28b15846b2bfd4f510c10 Mon Sep 17 00:00:00 2001
 From: builder <b@x>
 Date: Fri, 27 Nov 2026 15:47:39 +0800
-Subject: [PATCH 11/16] avium: unified early-boot switch service and bundle
+Subject: [PATCH 11/17] avium: unified early-boot switch service and bundle
  SukiSU manager
 
 Change-Id: Ia1cdaa1eaa2fb4b7efe08a793616cfe6994a3827
@@ -2763,7 +2763,7 @@ index c2b0843..7f69b5a 100644
 From 4b5c0078e5f3585e1b045597fba86ebe817d8c4e Mon Sep 17 00:00:00 2001
 From: builder <b@x>
 Date: Fri, 27 Nov 2026 21:14:33 +0800
-Subject: [PATCH 12/16] avium: fix sepolicy types for boot-prepare service
+Subject: [PATCH 12/17] avium: fix sepolicy types for boot-prepare service
 
 Change-Id: Ib75276d181fe2ee027a3f2d6183cf008b62c1686
 ---
@@ -2797,7 +2797,7 @@ index dc4fefa..89c8006 100644
 From ef748dd34281898ea65596fcf234832b35c82b64 Mon Sep 17 00:00:00 2001
 From: builder <b@x>
 Date: Fri, 27 Nov 2026 21:29:15 +0800
-Subject: [PATCH 13/16] avium: mark SukiSU prebuilt apk as preprocessed for v2
+Subject: [PATCH 13/17] avium: mark SukiSU prebuilt apk as preprocessed for v2
  signature
 
 Change-Id: I2c467bd1a63cea9c5e64a230fbf367d01838744e
@@ -2821,7 +2821,7 @@ index ec75aaf..f979571 100644
 From c0836bc87089ead0d00656aaa23956ff7fe97816 Mon Sep 17 00:00:00 2001
 From: builder <b@x>
 Date: Sat, 28 Nov 2026 08:06:44 +0800
-Subject: [PATCH 14/16] avium: install SukiSU apk via PRODUCT_COPY_FILES to
+Subject: [PATCH 14/17] avium: install SukiSU apk via PRODUCT_COPY_FILES to
  keep original signature
 
 Change-Id: Ie83005f107a3eb72d1d6278c192ef6b622ee064a
@@ -2867,7 +2867,7 @@ index f979571..0000000
 From 1aa6f873f6241ced98838c0d70ed077fc850441c Mon Sep 17 00:00:00 2001
 From: builder <b@x>
 Date: Sat, 28 Nov 2026 14:46:56 +0800
-Subject: [PATCH 15/16] avium: prebuild SukiSU with platform cert
+Subject: [PATCH 15/17] avium: prebuild SukiSU with platform cert
 
 Change-Id: I2920855c362e6d1c98c2c2cb98d6c795b20513ea
 ---
@@ -2911,7 +2911,7 @@ index 0000000..3d5a90d
 From f2af2e9a5b4ed8b886cf51931e85a9054849a12b Mon Sep 17 00:00:00 2001
 From: builder <b@x>
 Date: Sun, 29 Nov 2026 09:00:12 +0800
-Subject: [PATCH 16/16] avium: bundle LocalSend and MusicFree with default
+Subject: [PATCH 16/17] avium: bundle LocalSend and MusicFree with default
  subscription
 
 Change-Id: I484c22a6103664726b0ac22cbd9124fc4c853a80
@@ -3062,3 +3062,68 @@ index 82b6244..94979b0 100644
 +    group root system
 +    oneshot
 +    disabled
+
+From 1976cd9f4e145ea822258695b16c066fb8f11ba9 Mon Sep 17 00:00:00 2001
+From: builder <b@x>
+Date: Sun, 29 Nov 2026 23:01:23 +0800
+Subject: [PATCH 17/17] avium: enable Updater for unofficial builds and notify
+ on subscription import
+
+Change-Id: I1eb0e937ea7de4bc72a49dfd03903e7bfd21d28b
+---
+ config/packages.mk                            | 4 +---
+ prebuilt/common/bin/avium-musicfree-source.sh | 8 ++++++++
+ 2 files changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/config/packages.mk b/config/packages.mk
+index 1d64fe7..075a665 100644
+--- a/config/packages.mk
++++ b/config/packages.mk
+@@ -49,14 +49,12 @@ PRODUCT_PACKAGES += \
+     Starmoment \
+     ScreenshotEdit
+ 
+-# Updater
+-ifeq ($(AVIUM_IS_OFFICIAL),true)
++# Updater (built for both official and unofficial so self-hosted OTA works)
+ PRODUCT_PACKAGES += \
+     Updater
+ 
+ PRODUCT_COPY_FILES += \
+      vendor/avium/prebuilt/common/etc/init/init.avium-updater.rc:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/init/init.avium-updater.rc
+-endif
+ 
+ # App Clone Support
+ PRODUCT_COPY_FILES += \
+diff --git a/prebuilt/common/bin/avium-musicfree-source.sh b/prebuilt/common/bin/avium-musicfree-source.sh
+index bb3392f..5b3511a 100755
+--- a/prebuilt/common/bin/avium-musicfree-source.sh
++++ b/prebuilt/common/bin/avium-musicfree-source.sh
+@@ -9,6 +9,10 @@ mkdir -p /data/system/avium 2>/dev/null
+ exec >>"$LOG" 2>&1
+ echo "=== $(date) musicfree-source start ==="
+ 
++notify() {
++    cmd notification post -S bigtext -t "MusicFree" avium_musicfree "$1" >/dev/null 2>&1
++}
++
+ [ -f "$DONE" ] && { echo "already done, exit"; exit 0; }
+ 
+ # wait for package to be visible (max ~3 min)
+@@ -20,6 +24,7 @@ while [ $i -lt 36 ]; do
+ done
+ if ! pm list packages 2>/dev/null | grep -q "$PKG"; then
+     echo "package $PKG not found, abort"
++    notify "订阅源导入失败：MusicFree 未安装"
+     exit 1
+ fi
+ echo "package ready after $((i*5))s"
+@@ -46,5 +51,8 @@ echo "am start rc=$rc"
+ if [ $rc -eq 0 ]; then
+     date '+%Y-%m-%d %H:%M:%S' > "$DONE"
+     echo "marked done"
++    notify "订阅源已导入：常见六平台（QQ/酷我/酷狗/咪咕/网易云/汽水）"
++else
++    notify "订阅源自动导入失败，请打开 MusicFree 手动添加"
+ fi
+ echo "=== $(date) musicfree-source end ==="
