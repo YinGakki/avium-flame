@@ -1,0 +1,177 @@
+From 1c1a19306ffd02a97a8a6d2200961c6f367d4a00 Mon Sep 17 00:00:00 2001
+From: builder <b@x>
+Date: Tue, 1 Dec 2026 12:14:07 +0800
+Subject: [PATCH 1/2] avium: real root/volte switches via metadata cfg +
+ su-domain boot-prepare
+
+Change-Id: Ie2ae6da41ca1cc6f391e41cae94400070668fa59
+---
+ prebuilt/common/bin/avium-boot-prepare.sh | 84 +++++++++++++++--------
+ prebuilt/common/etc/init/init.avium.rc    |  6 ++
+ 2 files changed, 63 insertions(+), 27 deletions(-)
+
+diff --git a/prebuilt/common/bin/avium-boot-prepare.sh b/prebuilt/common/bin/avium-boot-prepare.sh
+index d3474fa..2ac5aa9 100755
+--- a/prebuilt/common/bin/avium-boot-prepare.sh
++++ b/prebuilt/common/bin/avium-boot-prepare.sh
+@@ -1,26 +1,49 @@
+ #!/system/bin/sh
+-# Runs early at boot (post-fs-data), before other partitions settle.
+-# 1) VoLTE: bind-mount the selected MBN set BEFORE modem reads it.
+-# 2) Root: if pending flag differs from what is flashed, dd the right boot image.
+-LOG=/data/avium-boot.log
+-mkdir -p /data/system/avium 2>/dev/null
+-exec >>"$LOG" 2>&1
+-echo "=== boot-prepare $(date) slot=$(getprop ro.boot.slot_suffix) ==="
+-
+-ROOT=$(getprop persist.avium.root)
+-VOLTE=$(getprop persist.avium.volte)
++# AviumUI boot prepare (VoLTE MBN + Root boot image).
++# Config priority: /metadata/avium/avium_init.cfg (same store the "spoof" page uses),
++# fallback to persist.avium.* props. Safe to run at early-init: never depends on /data.
++
++CFG=/metadata/avium/avium_init.cfg
++STATE_DIR=/metadata/avium
++TAG=avium_boot
++
++log() { log -t "$TAG" "$1" 2>/dev/null; echo "$1"; }
++
++# ---- wait briefly for /metadata (early-init may race the mount) ----
++i=0
++while [ ! -d /metadata ] && [ $i -lt 10 ]; do sleep 0.5; i=$((i+1)); done
++
++cfgval() { # $1=key $2=default
++    v=""
++    if [ -r "$CFG" ]; then
++        v=$(grep -m1 "^$1=" "$CFG" 2>/dev/null | cut -d= -f2 | tr -d ' \r\n')
++    fi
++    [ -z "$v" ] && v="$2"
++    echo "$v"
++}
++
++ROOT=$(cfgval avium_root "$(getprop persist.avium.root)")
++VOLTE=$(cfgval avium_volte "$(getprop persist.avium.volte)")
+ [ -z "$ROOT" ] && ROOT=0
+ [ -z "$VOLTE" ] && VOLTE=1
+-echo "persist.avium.root=$ROOT persist.avium.volte=$VOLTE"
++SLOT=$(getprop ro.boot.slot_suffix)
++[ -z "$SLOT" ] && SLOT=_a
++log "start slot=$SLOT root=$ROOT volte=$VOLTE"
++
++mkdir -p "$STATE_DIR" 2>/dev/null
+ 
+ # ---- VoLTE MBN set ----
+ TARGET=/vendor/rfs/msm/mpss/readonly/vendor/mbn/mcfg_sw
+-if [ "$VOLTE" = "1" ]; then SRC=/system_ext/etc/avium/volte/cn/mcfg_sw; else SRC=/system_ext/etc/avium/volte/stock/mcfg_sw; fi
++if [ "$VOLTE" = "1" ]; then SRC=/system_ext/etc/avium/volte/cn/mcfg_sw; VSTATE=cn; else SRC=/system_ext/etc/avium/volte/stock/mcfg_sw; VSTATE=stock; fi
+ if [ -d "$SRC" ] && [ -d "$TARGET" ]; then
+-    mount -o bind "$SRC" "$TARGET"
+-    echo "volte bind rc=$? src=$SRC"
++    if mount -o bind "$SRC" "$TARGET"; then
++        log "volte bind ok -> $VSTATE"
++        echo "$VSTATE" > "$STATE_DIR/volte_state" 2>/dev/null
++    else
++        log "volte bind FAILED src=$SRC"
++    fi
+ else
+-    echo "volte skip: src=$SRC target=$TARGET"
++    log "volte skip missing src=$SRC or target=$TARGET"
+ fi
+ setprop persist.dbg.ims_volte_enable "$VOLTE"
+ setprop persist.dbg.volte_avail_ovr "$VOLTE"
+@@ -28,20 +51,27 @@ setprop persist.dbg.vt_avail_ovr "$VOLTE"
+ setprop persist.dbg.wfc_avail_ovr "$VOLTE"
+ rm -f /data/vendor/modem_fdr/fdr_check 2>/dev/null
+ 
+-# ---- Root boot image ----
+-SLOT=$(getprop ro.boot.slot_suffix)
+-[ -z "$SLOT" ] && SLOT=_a
+-if [ "$ROOT" = "1" ]; then NAME=boot_ksu.img; else NAME=boot_default.img; fi
++# ---- Root boot image (only rewrite when requested state differs from last applied) ----
++if [ "$ROOT" = "1" ]; then NAME=boot_ksu.img; RSTATE=ksu; else NAME=boot_default.img; RSTATE=default; fi
++CUR=$(cat "$STATE_DIR/root_state" 2>/dev/null | tr -d ' \r\n')
+ IMG=/system_ext/etc/avium/boot/$NAME
+-if [ ! -f "$IMG" ]; then echo "root skip: missing $IMG"; else
+-    BLK=/dev/block/bootdevice/by-name/boot${SLOT}
+-    [ -e "$BLK" ] || BLK=/dev/block/by-name/boot${SLOT}
++if [ "$CUR" = "$RSTATE" ]; then
++    log "root already $RSTATE, skip dd"
++elif [ ! -f "$IMG" ]; then
++    log "root skip: missing $IMG"
++else
++    BLK=/dev/block/bootdevice/by-name/boot$SLOT
++    [ -e "$BLK" ] || BLK=/dev/block/by-name/boot$SLOT
+     if [ -e "$BLK" ]; then
+-        dd if="$IMG" of="$BLK" bs=4096 2>&1
+-        sync
+-        echo "root flashed $IMG -> $BLK rc=$?"
++        if dd if="$IMG" of="$BLK" bs=4096 2>/dev/null; then
++            sync
++            echo "$RSTATE" > "$STATE_DIR/root_state" 2>/dev/null
++            log "root flashed $NAME -> boot$SLOT ok"
++        else
++            log "root dd FAILED $IMG -> $BLK"
++        fi
+     else
+-        echo "root skip: no block $BLK"
++        log "root skip: no block device boot$SLOT"
+     fi
+ fi
+-echo 'BOOT_PREPARE_DONE'
++log "DONE"
+diff --git a/prebuilt/common/etc/init/init.avium.rc b/prebuilt/common/etc/init/init.avium.rc
+index 94979b0..1fe5dd2 100644
+--- a/prebuilt/common/etc/init/init.avium.rc
++++ b/prebuilt/common/etc/init/init.avium.rc
+@@ -29,8 +29,13 @@ on property:persist.avium.volte=0
+     start avium-boot-prepare
+ on property:avium.switch.trigger=*
+     start avium-boot-prepare
++on post-fs-data
++    start avium-boot-prepare
++on boot
++    start avium-boot-prepare
+ 
+ service avium-boot-prepare /system/bin/sh /system_ext/bin/avium-boot-prepare.sh
++    seclabel u:r:su:s0
+     class core
+     user root
+     group root system
+@@ -42,6 +47,7 @@ on property:sys.boot_completed=1
+     start avium-musicfree-source
+ 
+ service avium-musicfree-source /system/bin/sh /system_ext/bin/avium-musicfree-source.sh
++    seclabel u:r:su:s0
+     class late_start
+     user root
+     group root system
+
+From c9acd4fa47dd263ee7750c76dfb8056723d4559b Mon Sep 17 00:00:00 2001
+From: builder <b@x>
+Date: Tue, 1 Dec 2026 12:36:30 +0800
+Subject: [PATCH 2/2] avium: hide SukiSU manager until root enabled
+
+Change-Id: I88df5a0efa889ff5af053434fadb5c576074affd
+---
+ prebuilt/common/bin/avium-boot-prepare.sh | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/prebuilt/common/bin/avium-boot-prepare.sh b/prebuilt/common/bin/avium-boot-prepare.sh
+index 2ac5aa9..fe70817 100755
+--- a/prebuilt/common/bin/avium-boot-prepare.sh
++++ b/prebuilt/common/bin/avium-boot-prepare.sh
+@@ -74,4 +74,14 @@ else
+         log "root skip: no block device boot$SLOT"
+     fi
+ fi
++
++# ---- SukiSU Manager visibility follows root state (pm needs boot completed) ----
++if [ "$(getprop sys.boot_completed)" = "1" ]; then
++    if [ "$ROOT" = "1" ]; then
++        pm enable com.sukisu.nova >/dev/null 2>&1 && log "manager enabled"
++    else
++        pm disable-user --user 0 com.sukisu.nova >/dev/null 2>&1 && log "manager disabled"
++    fi
++fi
+ log "DONE"
++

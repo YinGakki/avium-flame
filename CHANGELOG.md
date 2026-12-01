@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## v7.0-candidate — 2026-12-01
+第七版候选包已编译成功，等待真机确认后定版。
+
+- **编译**：`BUILD END rc=0 @ 2026-12-01 14:20:15`，产物 AviumUI-16.2.2-flame-20261201_051507-Unofficial-GMS.zip（2138 MB），sha256 `1beea860e36f88bfd3e18cf49012c595e619326be9e7130defb8b94aa4ea35eb`。
+- **Root/信号开关真实现**：开关意图写入 /metadata/avium/avium_init.cfg（与「伪装」同源），avium-boot-prepare.sh 在 early-init 读取执行；服务加 `seclabel u:r:su:s0`（userdebug permissive），绕过 init 域不能执行 dd/mount 的 neverallow。
+- **修复根因**：原脚本在 early-init 往 /data 写日志，重定向失败导致脚本从未跑成（实测 /data/avium-boot.log 不存在）。
+- **幂等**：root_state 记录已刷入的 boot 镜像，状态不变不重复 dd。
+- **SukiSU 应用随 Root 开关显示/隐藏**：关→pm disable-user，开→pm enable。
+- **设置页双状态**：显示「当前（root_state/volte_state）／设定（cfg）」。
+
 ## v6.0 — 2026-11-30（已真机确认可开机）
 第六版，2026-12-01 经真机刷入确认正常开机，定为正式版本。ROM 产物不写入 GitHub 仓库。
 

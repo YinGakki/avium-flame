@@ -18,6 +18,7 @@
 - **v4.0-candidate (2026-11-28)**：第四版候选包已编译成功，内置 SukiSU 管理器；等待真机确认。
 - **v5.0-candidate (2026-11-29)**：第五版候选包已编译成功，新增 LocalSend 与 MusicFree（含默认订阅源）；等待真机确认。
 - **v6.0 (2026-11-30)**：第六版，**已真机确认可开机**。内置 SukiSU 管理器、LocalSend、MusicFree（含默认订阅源），新增 Updater + 自建 OTA（relay.ying.host）。对应 `20261129_230536`，sha256 `a61b2cf2bbd90ed9…`。
+- **v7.0-candidate (2026-12-01)**：第七版候选包已编译成功；Root/信号开关改为真实现（metadata cfg + su 域开机服务），KSU 应用随 Root 开关显示/隐藏；等待真机确认。
 
 ## 免责声明
 自编译非官方 ROM，刷机有风险、后果自负。刷机前请备份数据、确认 bootloader 状态与固件版本，并阅读 docs。
