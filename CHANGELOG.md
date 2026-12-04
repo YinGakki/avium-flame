@@ -1,5 +1,20 @@
 # CHANGELOG
 
+## v7.0 — 2026-12-03（已真机确认可开机）
+第七版，2026-12-03 经真机刷入确认正常开机，定为正式版本。ROM 产物不写入 GitHub 仓库。
+
+- **产物**：AviumUI-16.2.2-flame-20261203_143536-Unofficial-GMS.zip（2142.39 MB）
+  - sha256 `5fe6daa3d9ccf221307e974a14bf7b4e19464d0cfd34d452eef7acd4f43dc00f`
+  - boot.img sha256 `e7b7717798dddb9c4da9f309e14d899713aa7285167f4f555b214416dfa0d350`
+  - dtbo.img sha256 `71ee813d32e43e1dca401626a7ae82ca359884528f439e6f4b4ad590b1ab94fc`
+- **编译**：`BUILD V3 END rc=0 @ 2026-12-03 14:51:50`。
+- **修复国内 VoLTE（根因）**：此前用 bind mount 把 system_ext 里的中国 MBN 挂到 /vendor/rfs/msm/mpss/readonly/vendor/mbn/mcfg_sw，system_ext 文件标签为 `system_file`，而 modem 的 `rfs_access` 域只允许读 `vendor_file`，dmesg 报 `avc: denied { read } ... name="mbn_sw.dig" scontext=u:r:rfs_access:s0 tcontext=u:object_r:system_file:s0`。结果 MBN 从未被加载 → 无 VoLTE；国内 2G/3G 已退网、CS 域不在服务 → 拨号永远停在 DIALING。改为**不再挂载**，直接使用 vendor 镜像内置的 MBN（vendor/google/flame 65c8d75 的 oem_sw.txt + mbn_sw.dig + 5 个 mbn），标签天然为 `vendor_file`。真机验证：拨号可达 `state=ACTIVE`。
+- **Root 开关**：`avium-root.sh` 写入 boot 分区后自动再重启一次完成内核切换，避免「关闭后已授权应用仍有 root」的假开关现象。
+- **开机长时间无信号**：`fdr_check` 只在开关状态变化时删除（`/metadata/avium/volte_applied` 记录），不再每次开机都触发 modem 重新做 FDR 校验。
+- **体积**：删除 system_ext 中冗余的 17 MB 中国 MBN 拷贝。
+- **真机验证**：Root 开关与运营商补丁开关均正常；无 root 状态下 `CONFIG_KSU=0`、系统无 `su`、`/data/adb` 权限 700，MT 管理器无法取得 root。
+- **已知**：Root 开关切换后可能需要两次启动过程（首次重启后系统自动再重启一次）；下个版本会在开关提醒中说明。
+
 ## v7.0-candidate — 2026-12-01
 第七版候选包已编译成功，等待真机确认后定版。
 

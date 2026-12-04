@@ -1,0 +1,1626 @@
+From e62239da40c2058cc7e50c12d5997415588c8e04 Mon Sep 17 00:00:00 2001
+From: builder <b@x>
+Date: Fri, 4 Dec 2026 10:38:27 +0800
+Subject: [PATCH] FeatureSettings: warn that the root switch may need two boot
+ cycles
+
+Change-Id: Id0d6707828465c6e75dd9d4b254e42fe24b20e0e
+---
+ .../exthm/featuresettings/CategorySettingsFragment.kt  | 10 ++++++----
+ app/src/main/res/values-zh-rCN/strings.xml             |  1 +
+ app/src/main/res/values/strings.xml                    |  1 +
+ 3 files changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/app/src/main/java/org/exthm/featuresettings/CategorySettingsFragment.kt b/app/src/main/java/org/exthm/featuresettings/CategorySettingsFragment.kt
+index fda37c2..885e467 100644
+--- a/app/src/main/java/org/exthm/featuresettings/CategorySettingsFragment.kt
++++ b/app/src/main/java/org/exthm/featuresettings/CategorySettingsFragment.kt
+@@ -243,7 +243,7 @@ class CategorySettingsFragment : SettingsBasePreferenceFragment() {
+                 SystemPropertiesHelper.set(PROP_AVIUM_ROOT, if (enabled) "1" else "0")
+                 SystemPropertiesHelper.set(PROP_AVIUM_SWITCH_TRIGGER, System.currentTimeMillis().toString())
+                 summary = rootSummaryText(enabled)
+-                showRebootRequiredDialog()
++                showRebootRequiredDialog(R.string.avium_root_reboot_message)
+                 true
+             }
+         }
+@@ -393,9 +393,11 @@ class CategorySettingsFragment : SettingsBasePreferenceFragment() {
+     }
+ 
+     // TODO: Move this to utils
+-    private fun showRebootRequiredDialog() {
++    private fun showRebootRequiredDialog(
++        @androidx.annotation.StringRes messageRes: Int = R.string.fake_bl_unlock_reboot_message
++    ) {
+         AlertDialog.Builder(requireContext())
+-            .setMessage(R.string.fake_bl_unlock_reboot_message)
++            .setMessage(messageRes)
+             .setPositiveButton(R.string.reboot_dialog_reboot_now) { _, _ ->
+                 startActivity(Intent(Intent.ACTION_REBOOT))
+             }
+@@ -482,7 +484,7 @@ class CategorySettingsFragment : SettingsBasePreferenceFragment() {
+             else -> "未知"
+         }
+         return getString(R.string.avium_root_enable_summary) +
+-            "\n当前：" + cur + "　设定：" + (if (pending) "开启" else "关闭") + "（重启生效）"
++            "\n当前：" + cur + "　设定：" + (if (pending) "开启" else "关闭") + "（重启生效，可能需两次启动）"
+     }
+ 
+     private fun volteSummaryText(pending: Boolean): String {
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index 2ee046f..ae68cde 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -124,4 +124,5 @@
+     <string name="avium_volte_fix_summary">为移动 / 联通 / 电信启用 VoLTE</string>
+     <string name="avium_gphotos_unlimited_title">Google 相册无限空间</string>
+     <string name="avium_gphotos_unlimited_summary">伪装为 Pixel 1 获得无限原画质上传（需 Root）</string>
++    <string name="avium_root_reboot_message">Root 切换会在重启后生效。因为内核镜像在开机时已经载入，系统会在这次重启后自动再重启一次来完成内核切换（共两次启动），期间请不要断电。</string>
+ </resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 988be5b..ace91b7 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -138,4 +138,5 @@
+     <string name="avium_volte_fix_summary">Enable VoLTE for China Mobile / Unicom / Telecom</string>
+     <string name="avium_gphotos_unlimited_title">Google Photos unlimited</string>
+     <string name="avium_gphotos_unlimited_summary">Spoof device as Pixel 1 for unlimited original-quality uploads (requires root)</string>
++    <string name="avium_root_reboot_message">Switching root takes effect after a reboot. Because the kernel image is already loaded at boot, the phone restarts itself once more right after this reboot to finish switching kernels (two boot cycles in total). Do not cut power meanwhile.</string>
+ </resources>
+From 46e068d4562d0dc297b64239ff308bd797cf47f8 Mon Sep 17 00:00:00 2001
+From: builder <b@x>
+Date: Thu, 3 Dec 2026 10:12:27 +0800
+Subject: [PATCH 1/4] avium: reboot once after rewriting boot, otherwise the
+ switch looks fake
+
+Change-Id: Ic2063f1e2ed8f670fde4617a88b8b8633e22a482
+---
+ prebuilt/common/bin/avium-root.sh | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/prebuilt/common/bin/avium-root.sh b/prebuilt/common/bin/avium-root.sh
+index 15e0e03..071e2cb 100755
+--- a/prebuilt/common/bin/avium-root.sh
++++ b/prebuilt/common/bin/avium-root.sh
+@@ -54,6 +54,9 @@ fi
+ if cmp -n 4096 "$IMG" "$BLK" >/dev/null 2>&1; then
+     alog "boot already $WANT"
+     write_state "$WANT"
++    # Reached the steady state: clear the auto-reboot guard so a future
++    # toggle can reboot again.
++    rm -f "$SDIR/root_reboot_count" 2>/dev/null
+     exit 0
+ fi
+ 
+@@ -61,6 +64,22 @@ if dd if="$IMG" of="$BLK" bs=4096 2>/dev/null; then
+     sync
+     alog "flashed $NAME -> boot$SLOT"
+     write_state "$WANT"
++
++    # The kernel for this boot was already loaded before we rewrote the boot
++    # partition, so the change only takes effect on the NEXT boot. Without this
++    # the switch looks fake: the manager disappears while root still works.
++    # Reboot once here so a single user-initiated reboot is enough.
++    N=$(cat "$SDIR/root_reboot_count" 2>/dev/null | tr -d ' \r\n')
++    [ -z "$N" ] && N=0
++    if [ "$N" -lt 2 ]; then
++        N=$((N+1))
++        echo "$N" > "$SDIR/root_reboot_count" 2>/dev/null
++        alog "boot image changed, rebooting to apply (attempt $N)"
++        sync
++        /system/bin/setprop sys.powerctl reboot
++    else
++        alog "ERROR: boot image keeps changing after $N reboots, stop rebooting"
++    fi
+ else
+     alog "FAILED dd $IMG -> $BLK"
+ fi
+From 03c5c8cddb07cde755439b605fdddb7820cc5b3b Mon Sep 17 00:00:00 2001
+From: builder <b@x>
+Date: Thu, 3 Dec 2026 10:30:04 +0800
+Subject: [PATCH 2/4] avium: volte switch = the VoLTE-Patch-for-Pixel4 property
+ set, on/off
+
+The patch is static (China MBN + oem_sw.txt baked into vendor by
+vendor/google/flame commit 65c8d75), so the switch only has to drive the
+eight properties the patch sets and clear the modem FDR flag.
+
+Change-Id: I35b5d5b44c4dc858e6d58b7756c2d1f8bbb60c91
+---
+ prebuilt/common/bin/avium-boot-prepare.sh | 83 ++++++++++-------------
+ 1 file changed, 35 insertions(+), 48 deletions(-)
+
+diff --git a/prebuilt/common/bin/avium-boot-prepare.sh b/prebuilt/common/bin/avium-boot-prepare.sh
+index 867e152..b762292 100755
+--- a/prebuilt/common/bin/avium-boot-prepare.sh
++++ b/prebuilt/common/bin/avium-boot-prepare.sh
+@@ -1,9 +1,6 @@
+ #!/system/bin/sh
+-# AviumUI: VoLTE MBN bind + KSU manager visibility.
+-# Boot image writing is done by init itself (avium_switch.cpp).
+-# NOTE: the bind mount MUST happen from this service (seclabel su, post-fs-data
+-# stage). A mount issued in init's PropertyInit lands in the early mount
+-# namespace and never becomes visible to the rest of the system.
++# AviumUI: VoLTE switch + KSU manager visibility.
++# Boot image writing is done by the avium-root service (avium-root.sh).
+ 
+ CFG=/metadata/avium/avium_init.cfg
+ MIRROR=/data/local/tmp/avium_state
+@@ -27,54 +24,44 @@ fi
+ # fallback to persist prop when cfg missing
+ [ ! -r "$CFG" ] && [ "$(getprop persist.avium.volte)" = "0" ] && VOLTE=0
+ 
+-TARGET=/vendor/rfs/msm/mpss/readonly/vendor/mbn/mcfg_sw
+-if [ "$VOLTE" = "1" ]; then SRC=/system_ext/etc/avium/volte/cn/mcfg_sw; VSTATE=cn; else SRC=/system_ext/etc/avium/volte/stock/mcfg_sw; VSTATE=stock; fi
++# ---- VoLTE switch: the VoLTE-Patch-for-Pixel4 scheme, on or off ----
++# The patch itself is static: the China MBN set and oem_sw.txt are already
++# baked into the vendor image at build time (vendor/google/flame, commit
++# 65c8d75), so nothing has to be mounted at runtime. What the switch controls
++# is the property set the patch relies on, plus the modem FDR flag, which makes
++# the modem reload its configuration.
++MOD_PROPS="persist.dbg.ims_volte_enable persist.dbg.volte_avail_ovr \
++persist.dbg.vt_avail_ovr persist.dbg.wfc_avail_ovr \
++persist.radio.rat_on persist.radio.data_ltd_sys_ind \
++persist.radio.data_con_rprt persist.radio.calls.on.ims"
+ 
+ if [ "$(getprop sys.boot_completed)" != "1" ]; then
+-    # ---- early phase: bind MBN before modem loads ----
+-    # The China MBN alone is not enough: these overrides are what enable VoLTE.
+-    # Without them the framework keeps VoLTE off and there is no signal here.
+-    V=$([ "$VOLTE" = "1" ] && echo 1 || echo 0)
+-    for p in persist.dbg.ims_volte_enable persist.dbg.volte_avail_ovr \
+-             persist.dbg.vt_avail_ovr persist.dbg.wfc_avail_ovr; do
+-        setprop "$p" "$V" 2>/dev/null
+-    done
+-    alog "volte props set to $V"
+-
+-    # The stock APN for China Unicom ships without the ims type, so IMS never
+-    # registers and voice stays out of service. Append it once if missing.
+     if [ "$VOLTE" = "1" ]; then
+-        APNID=$(content query --uri content://telephony/carriers/preferapn 2>/dev/null \
+-                | grep -o '_id=[0-9]*' | head -1 | cut -d= -f2)
+-        if [ -n "$APNID" ] && ! content query --uri content://telephony/carriers/preferapn 2>/dev/null | grep -q 'ims'; then
+-            content update --uri content://telephony/carriers/"$APNID" \
+-                --bind type:s:'default,ia,supl,xcap,ims' >/dev/null 2>&1 \
+-                && alog "apn ims type added (id=$APNID)" || alog "apn ims add failed"
+-        fi
+-    fi
+-
+-    if [ -d "$SRC" ] && [ -d "$TARGET" ]; then
+-        # Clear stale bind mounts, but never the vendor mount underneath:
+-        # only unmount while more than one mount sits on the target.
+-        i=0
+-        while [ $i -lt 16 ]; do
+-            n=$(grep -c " $TARGET " /proc/mounts 2>/dev/null || echo 0)
+-            [ "$n" -le 1 ] && break
+-            umount "$TARGET" 2>/dev/null || break
+-            i=$((i+1))
+-        done
+-        [ $i -gt 0 ] && alog "cleared $i stale mbn mount(s)"
+-        if mount -o bind "$SRC" "$TARGET" 2>/dev/null; then
+-            alog "volte bind ok -> $VSTATE"
+-            echo "$VSTATE" > "$MIRROR/volte_state" 2>/dev/null
+-            echo "$VSTATE" > /metadata/avium/volte_state 2>/dev/null
+-            chmod 0644 /metadata/avium/volte_state 2>/dev/null
+-        else
+-            alog "volte bind FAILED src=$SRC"
+-        fi
++        setprop persist.dbg.ims_volte_enable 1
++        setprop persist.dbg.volte_avail_ovr 1
++        setprop persist.dbg.vt_avail_ovr 1
++        setprop persist.dbg.wfc_avail_ovr 1
++        setprop persist.radio.rat_on combine
++        setprop persist.radio.data_ltd_sys_ind 1
++        setprop persist.radio.data_con_rprt 1
++        setprop persist.radio.calls.on.ims 1
++        VSTATE=on
++        alog "volte patch ON (8 props)"
+     else
+-        alog "volte skip: missing src or target"
++        setprop persist.dbg.ims_volte_enable 0
++        setprop persist.dbg.volte_avail_ovr 0
++        setprop persist.dbg.vt_avail_ovr 0
++        setprop persist.dbg.wfc_avail_ovr 0
++        setprop persist.radio.calls.on.ims 0
++        VSTATE=off
++        alog "volte patch OFF"
+     fi
++    # Force the modem to reload its MBN configuration on the next bring-up.
++    rm -f /data/vendor/modem_fdr/fdr_check 2>/dev/null
++
++    echo "$VSTATE" > "$MIRROR/volte_state" 2>/dev/null
++    echo "$VSTATE" > /metadata/avium/volte_state 2>/dev/null
++    chmod 0644 /metadata/avium/volte_state 2>/dev/null
+     alog "early phase done"
+     exit 0
+ fi
+From 0989be1073ace50521bb0509bd9e7aca1c3aa25f Mon Sep 17 00:00:00 2001
+From: builder <b@x>
+Date: Thu, 3 Dec 2026 10:35:15 +0800
+Subject: [PATCH 3/4] avium: only reload the modem when the volte switch
+ actually changes
+
+Deleting fdr_check on every boot made the modem redo FDR provisioning each
+time, which showed up as a long no-signal window after boot. The applied
+state is now tracked in /metadata/avium/volte_applied.
+
+Change-Id: I4586b4c238b9354d0ead5f030544f78d5246ba75
+---
+ prebuilt/common/bin/avium-boot-prepare.sh | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/prebuilt/common/bin/avium-boot-prepare.sh b/prebuilt/common/bin/avium-boot-prepare.sh
+index b762292..bdc0000 100755
+--- a/prebuilt/common/bin/avium-boot-prepare.sh
++++ b/prebuilt/common/bin/avium-boot-prepare.sh
+@@ -56,8 +56,18 @@ if [ "$(getprop sys.boot_completed)" != "1" ]; then
+         VSTATE=off
+         alog "volte patch OFF"
+     fi
+-    # Force the modem to reload its MBN configuration on the next bring-up.
+-    rm -f /data/vendor/modem_fdr/fdr_check 2>/dev/null
++    # Only force a modem reload when the switch actually changed. Deleting
++    # fdr_check on every boot makes the modem re-run its FDR provisioning each
++    # time, which is what caused the long no-signal window after booting.
++    APPLIED=$(cat /metadata/avium/volte_applied 2>/dev/null | tr -d ' \r\n')
++    if [ "$APPLIED" != "$VSTATE" ]; then
++        rm -f /data/vendor/modem_fdr/fdr_check 2>/dev/null
++        echo "$VSTATE" > /metadata/avium/volte_applied 2>/dev/null
++        chmod 0644 /metadata/avium/volte_applied 2>/dev/null
++        alog "volte state changed ($APPLIED -> $VSTATE), modem reload requested"
++    else
++        alog "volte state unchanged ($VSTATE), modem left alone"
++    fi
+ 
+     echo "$VSTATE" > "$MIRROR/volte_state" 2>/dev/null
+     echo "$VSTATE" > /metadata/avium/volte_state 2>/dev/null
+From ee000c568672232501e15c39e6289057b9766c0f Mon Sep 17 00:00:00 2001
+From: builder <b@x>
+Date: Thu, 3 Dec 2026 13:29:04 +0800
+Subject: [PATCH 4/4] avium: drop the unused system_ext copy of the China MBN
+ set
+
+The vendor image already ships it (vendor/google/flame 65c8d75); the extra
+17 MB copy was only ever used by the bind mount that SELinux blocked.
+
+Change-Id: I69d123c86bc0545091bc1c6a700a770216952787
+---
+ config/volte.mk                               | 172 +-----------------
+ .../APAC/Airtel/pixel_Commercial/mcfg_sw.mbn  | Bin 103228 -> 0 bytes
+ .../APAC/DCM/pixel_Commercial/mcfg_sw.mbn     | Bin 97536 -> 0 bytes
+ .../APAC/IDEA/Commercial/pixel_IN/mcfg_sw.mbn | Bin 100136 -> 0 bytes
+ .../APAC/KDDI/pixel_Commercial/mcfg_sw.mbn    | Bin 61852 -> 0 bytes
+ .../APAC/Rakuten/pixel_Commercial/mcfg_sw.mbn | Bin 106512 -> 0 bytes
+ .../Reliance/pixel_Commercial/mcfg_sw.mbn     | Bin 114808 -> 0 bytes
+ .../APAC/SBM/pixel_Commercial/mcfg_sw.mbn     | Bin 61904 -> 0 bytes
+ .../Vodafone/Commercial/pixel_IN/mcfg_sw.mbn  | Bin 100388 -> 0 bytes
+ .../Optus/Commercial/pixel_AU/mcfg_sw.mbn     | Bin 103684 -> 0 bytes
+ .../AUNZ/Telstra/pixel_Commercial/mcfg_sw.mbn | Bin 105992 -> 0 bytes
+ .../Vodafone/pixel_Commercial/mcfg_sw.mbn     | Bin 103404 -> 0 bytes
+ .../Commercial/pixel_France/mcfg_sw.mbn       | Bin 104560 -> 0 bytes
+ .../EU/DT/Commercial/pixel_NL/mcfg_sw.mbn     | Bin 104608 -> 0 bytes
+ .../EU/DT/VoLTE/pixel_Commercial/mcfg_sw.mbn  | Bin 111208 -> 0 bytes
+ .../Pixel/EU/EE/pixel_Commercial/mcfg_sw.mbn  | Bin 105680 -> 0 bytes
+ .../EU/ESN/Commercial/pixel_UK/mcfg_sw.mbn    | Bin 109044 -> 0 bytes
+ .../EU/Free/Commercial/pixel_Free/mcfg_sw.mbn | Bin 44800 -> 0 bytes
+ .../EU/H3G/Commercial/pixel_UK/mcfg_sw.mbn    | Bin 101996 -> 0 bytes
+ .../EU/ID/Commercial/pixel_UK/mcfg_sw.mbn     | Bin 103364 -> 0 bytes
+ .../Commercial/pixel_France/mcfg_sw.mbn       | Bin 104252 -> 0 bytes
+ .../Orange/Commercial/pixel_Spain/mcfg_sw.mbn | Bin 159708 -> 0 bytes
+ .../EU/SFR/Commercial/pixel_FR/mcfg_sw.mbn    | Bin 103436 -> 0 bytes
+ .../Commercial/pixel_Swiss/mcfg_sw.mbn        | Bin 103188 -> 0 bytes
+ .../EU/TIM/Commercial/pixel_Italy/mcfg_sw.mbn | Bin 95856 -> 0 bytes
+ .../Commercial/pixel_DE/mcfg_sw.mbn           | Bin 102564 -> 0 bytes
+ .../Commercial/pixel_UK/mcfg_sw.mbn           | Bin 101984 -> 0 bytes
+ .../Lab/VoLTE/pixel_Germany/mcfg_sw.mbn       | Bin 111868 -> 0 bytes
+ .../Vodafone/VoLTE/pixel_Germany/mcfg_sw.mbn  | Bin 106136 -> 0 bytes
+ .../EU/Vodafone/VoLTE/pixel_Italy/mcfg_sw.mbn | Bin 151224 -> 0 bytes
+ .../VoLTE/pixel_Netherlands/mcfg_sw.mbn       | Bin 104080 -> 0 bytes
+ .../EU/Vodafone/VoLTE/pixel_Spain/mcfg_sw.mbn | Bin 151748 -> 0 bytes
+ .../Vodafone/VoLTE/pixel_Turkey/mcfg_sw.mbn   | Bin 108388 -> 0 bytes
+ .../EU/Vodafone/VoLTE/pixel_UK/mcfg_sw.mbn    | Bin 105068 -> 0 bytes
+ .../Pixel/NA/ATT/pixel_FirstNet/mcfg_sw.mbn   | Bin 106368 -> 0 bytes
+ .../Pixel/NA/ATT/pixel_VoLTE/mcfg_sw.mbn      | Bin 106848 -> 0 bytes
+ .../NA/Bell/Commercial/pixel_CA/mcfg_sw.mbn   | Bin 114008 -> 0 bytes
+ .../NA/Bell_mvno/Lucky/pixel_CA/mcfg_sw.mbn   | Bin 98792 -> 0 bytes
+ .../NA/Bell_mvno/MTS/pixel_CA/mcfg_sw.mbn     | Bin 98788 -> 0 bytes
+ .../NA/Bell_mvno/Solo_PC/pixel_CA/mcfg_sw.mbn | Bin 98732 -> 0 bytes
+ .../Pixel/NA/CBRS/pixel_CBRS/mcfg_sw.mbn      | Bin 73424 -> 0 bytes
+ .../CBRS_Chatr/pixel_CBRS_Chatr/mcfg_sw.mbn   | Bin 73240 -> 0 bytes
+ .../NA/CSpire/VoLTE/pixel_CSpire/mcfg_sw.mbn  | Bin 81740 -> 0 bytes
+ .../NA/Cellcom/pixel_Cellcom/mcfg_sw.mbn      | Bin 102792 -> 0 bytes
+ .../pixel_Cellcom_Core/mcfg_sw.mbn            | Bin 135080 -> 0 bytes
+ .../NA/Cricket/pixel_Cricket/mcfg_sw.mbn      | Bin 112556 -> 0 bytes
+ .../Pixel/NA/Freedom/pixel_VoLTE/mcfg_sw.mbn  | Bin 109532 -> 0 bytes
+ .../NA/Inland/pixel_Commercial/mcfg_sw.mbn    | Bin 65096 -> 0 bytes
+ .../Pixel/NA/LLA/pixel_LLA/mcfg_sw.mbn        | Bin 116988 -> 0 bytes
+ .../NA/Rogers/Commercial/pixel_CA/mcfg_sw.mbn | Bin 107024 -> 0 bytes
+ .../NA/Rogers_mvno/pixel_Chatr/mcfg_sw.mbn    | Bin 96480 -> 0 bytes
+ .../NA/Rogers_mvno/pixel_TbayCity/mcfg_sw.mbn | Bin 96420 -> 0 bytes
+ .../NA/Rogers_mvno/pixel_Ztar/mcfg_sw.mbn     | Bin 95028 -> 0 bytes
+ .../pixel_Spectrum_Data/mcfg_sw.mbn           | Bin 72076 -> 0 bytes
+ .../NA/Sprint/pixel_Commercial/mcfg_sw.mbn    | Bin 75380 -> 0 bytes
+ .../NA/Sprint_FI/pixel_Commercial/mcfg_sw.mbn | Bin 75376 -> 0 bytes
+ .../pixel_Commercial/mcfg_sw.mbn              | Bin 78112 -> 0 bytes
+ .../Pixel/NA/TMO/pixel_Commercial/mcfg_sw.mbn | Bin 111040 -> 0 bytes
+ .../NA/TMO_FI/pixel_Commercial/mcfg_sw.mbn    | Bin 115312 -> 0 bytes
+ .../pixel_TMO_RCS_Test/mcfg_sw.mbn            | Bin 114052 -> 0 bytes
+ .../NA/Telus/Commercial/pixel_CA/mcfg_sw.mbn  | Bin 109280 -> 0 bytes
+ .../Pixel/NA/Telus/Koodo/pixel_CA/mcfg_sw.mbn | Bin 111772 -> 0 bytes
+ .../Pixel/NA/Telus/Lab/pixel_CA/mcfg_sw.mbn   | Bin 110112 -> 0 bytes
+ .../NA/USCC/pixel_Commercial/mcfg_sw.mbn      | Bin 49420 -> 0 bytes
+ .../NA/USCC_FI/pixel_Commercial/mcfg_sw.mbn   | Bin 49408 -> 0 bytes
+ .../Pixel/NA/Verizon/pixel_hVoLTE/mcfg_sw.mbn | Bin 94212 -> 0 bytes
+ .../NA/Videotron/pixel_VoLTE/mcfg_sw.mbn      | Bin 107624 -> 0 bytes
+ .../NA/Visible/pixel_Visible/mcfg_sw.mbn      | Bin 90204 -> 0 bytes
+ .../Pixel/PTCRB/pixel_PTCRB/mcfg_sw.mbn       | Bin 47180 -> 0 bytes
+ .../Commercial/pixel_TW/mcfg_sw.mbn           | Bin 102152 -> 0 bytes
+ .../FarEastOne/pixel_Commercial/mcfg_sw.mbn   | Bin 101300 -> 0 bytes
+ .../Commercial/pixel_Singapore/mcfg_sw.mbn    | Bin 103124 -> 0 bytes
+ .../StarHub/Commercial/pixel_SG/mcfg_sw.mbn   | Bin 94684 -> 0 bytes
+ .../Pixel/SEA/TM/pixel_Commercial/mcfg_sw.mbn | Bin 100996 -> 0 bytes
+ .../Pixel/TestSIM/pixel_TestSIM/mcfg_sw.mbn   | Bin 18616 -> 0 bytes
+ .../common/Ubigi/pixel_Ubigi/mcfg_sw.mbn      | Bin 70868 -> 0 bytes
+ .../WildCard/pixel_WildCard/mcfg_sw.mbn       | Bin 69672 -> 0 bytes
+ .../sm8150.genp.prod/Default/mcfg_sw.mbn      | Bin 78468 -> 0 bytes
+ .../china/cmcc/commerci/volte_op/mcfg_sw.mbn  | Bin 56148 -> 0 bytes
+ .../china/cmhk/commerci/volte_op/mcfg_sw.mbn  | Bin 73896 -> 0 bytes
+ .../china/ct/commerci/hvolte_o/mcfg_sw.mbn    | Bin 69840 -> 0 bytes
+ .../china/ct/commerci/volte_op/mcfg_sw.mbn    | Bin 69780 -> 0 bytes
+ .../mi9t/china/cu/commerci/volte/mcfg_sw.mbn  | Bin 54252 -> 0 bytes
+ .../etc/avium/volte/cn/mcfg_sw/mbn_sw.dig     |   1 -
+ .../etc/avium/volte/cn/mcfg_sw/mbn_sw.txt     |  77 --------
+ .../etc/avium/volte/cn/mcfg_sw/oem_sw.txt     |   5 -
+ .../APAC/Airtel/pixel_Commercial/mcfg_sw.mbn  | Bin 103228 -> 0 bytes
+ .../APAC/DCM/pixel_Commercial/mcfg_sw.mbn     | Bin 97536 -> 0 bytes
+ .../APAC/IDEA/Commercial/pixel_IN/mcfg_sw.mbn | Bin 100136 -> 0 bytes
+ .../APAC/KDDI/pixel_Commercial/mcfg_sw.mbn    | Bin 61852 -> 0 bytes
+ .../APAC/Rakuten/pixel_Commercial/mcfg_sw.mbn | Bin 106512 -> 0 bytes
+ .../Reliance/pixel_Commercial/mcfg_sw.mbn     | Bin 114808 -> 0 bytes
+ .../APAC/SBM/pixel_Commercial/mcfg_sw.mbn     | Bin 61904 -> 0 bytes
+ .../Vodafone/Commercial/pixel_IN/mcfg_sw.mbn  | Bin 100388 -> 0 bytes
+ .../Optus/Commercial/pixel_AU/mcfg_sw.mbn     | Bin 103684 -> 0 bytes
+ .../AUNZ/Telstra/pixel_Commercial/mcfg_sw.mbn | Bin 105992 -> 0 bytes
+ .../Vodafone/pixel_Commercial/mcfg_sw.mbn     | Bin 103404 -> 0 bytes
+ .../Commercial/pixel_France/mcfg_sw.mbn       | Bin 104560 -> 0 bytes
+ .../EU/DT/Commercial/pixel_NL/mcfg_sw.mbn     | Bin 104608 -> 0 bytes
+ .../EU/DT/VoLTE/pixel_Commercial/mcfg_sw.mbn  | Bin 111208 -> 0 bytes
+ .../Pixel/EU/EE/pixel_Commercial/mcfg_sw.mbn  | Bin 105680 -> 0 bytes
+ .../EU/ESN/Commercial/pixel_UK/mcfg_sw.mbn    | Bin 109044 -> 0 bytes
+ .../EU/Free/Commercial/pixel_Free/mcfg_sw.mbn | Bin 44800 -> 0 bytes
+ .../EU/H3G/Commercial/pixel_UK/mcfg_sw.mbn    | Bin 101996 -> 0 bytes
+ .../EU/ID/Commercial/pixel_UK/mcfg_sw.mbn     | Bin 103364 -> 0 bytes
+ .../Commercial/pixel_France/mcfg_sw.mbn       | Bin 104252 -> 0 bytes
+ .../Orange/Commercial/pixel_Spain/mcfg_sw.mbn | Bin 159708 -> 0 bytes
+ .../EU/SFR/Commercial/pixel_FR/mcfg_sw.mbn    | Bin 103436 -> 0 bytes
+ .../Commercial/pixel_Swiss/mcfg_sw.mbn        | Bin 103188 -> 0 bytes
+ .../EU/TIM/Commercial/pixel_Italy/mcfg_sw.mbn | Bin 95856 -> 0 bytes
+ .../Commercial/pixel_DE/mcfg_sw.mbn           | Bin 102564 -> 0 bytes
+ .../Commercial/pixel_UK/mcfg_sw.mbn           | Bin 101984 -> 0 bytes
+ .../Lab/VoLTE/pixel_Germany/mcfg_sw.mbn       | Bin 111868 -> 0 bytes
+ .../Vodafone/VoLTE/pixel_Germany/mcfg_sw.mbn  | Bin 106136 -> 0 bytes
+ .../EU/Vodafone/VoLTE/pixel_Italy/mcfg_sw.mbn | Bin 151224 -> 0 bytes
+ .../VoLTE/pixel_Netherlands/mcfg_sw.mbn       | Bin 104080 -> 0 bytes
+ .../EU/Vodafone/VoLTE/pixel_Spain/mcfg_sw.mbn | Bin 151748 -> 0 bytes
+ .../Vodafone/VoLTE/pixel_Turkey/mcfg_sw.mbn   | Bin 108388 -> 0 bytes
+ .../EU/Vodafone/VoLTE/pixel_UK/mcfg_sw.mbn    | Bin 105068 -> 0 bytes
+ .../Pixel/NA/ATT/pixel_FirstNet/mcfg_sw.mbn   | Bin 106368 -> 0 bytes
+ .../Pixel/NA/ATT/pixel_VoLTE/mcfg_sw.mbn      | Bin 106848 -> 0 bytes
+ .../NA/Bell/Commercial/pixel_CA/mcfg_sw.mbn   | Bin 114008 -> 0 bytes
+ .../NA/Bell_mvno/Lucky/pixel_CA/mcfg_sw.mbn   | Bin 98792 -> 0 bytes
+ .../NA/Bell_mvno/MTS/pixel_CA/mcfg_sw.mbn     | Bin 98788 -> 0 bytes
+ .../NA/Bell_mvno/Solo_PC/pixel_CA/mcfg_sw.mbn | Bin 98732 -> 0 bytes
+ .../Pixel/NA/CBRS/pixel_CBRS/mcfg_sw.mbn      | Bin 73424 -> 0 bytes
+ .../CBRS_Chatr/pixel_CBRS_Chatr/mcfg_sw.mbn   | Bin 73240 -> 0 bytes
+ .../NA/CSpire/VoLTE/pixel_CSpire/mcfg_sw.mbn  | Bin 81740 -> 0 bytes
+ .../NA/Cellcom/pixel_Cellcom/mcfg_sw.mbn      | Bin 102792 -> 0 bytes
+ .../pixel_Cellcom_Core/mcfg_sw.mbn            | Bin 135080 -> 0 bytes
+ .../NA/Cricket/pixel_Cricket/mcfg_sw.mbn      | Bin 112556 -> 0 bytes
+ .../Pixel/NA/Freedom/pixel_VoLTE/mcfg_sw.mbn  | Bin 109532 -> 0 bytes
+ .../NA/Inland/pixel_Commercial/mcfg_sw.mbn    | Bin 65096 -> 0 bytes
+ .../Pixel/NA/LLA/pixel_LLA/mcfg_sw.mbn        | Bin 116988 -> 0 bytes
+ .../NA/Rogers/Commercial/pixel_CA/mcfg_sw.mbn | Bin 107024 -> 0 bytes
+ .../NA/Rogers_mvno/pixel_Chatr/mcfg_sw.mbn    | Bin 96480 -> 0 bytes
+ .../NA/Rogers_mvno/pixel_TbayCity/mcfg_sw.mbn | Bin 96420 -> 0 bytes
+ .../NA/Rogers_mvno/pixel_Ztar/mcfg_sw.mbn     | Bin 95028 -> 0 bytes
+ .../pixel_Spectrum_Data/mcfg_sw.mbn           | Bin 72076 -> 0 bytes
+ .../NA/Sprint/pixel_Commercial/mcfg_sw.mbn    | Bin 75380 -> 0 bytes
+ .../NA/Sprint_FI/pixel_Commercial/mcfg_sw.mbn | Bin 75376 -> 0 bytes
+ .../pixel_Commercial/mcfg_sw.mbn              | Bin 78112 -> 0 bytes
+ .../Pixel/NA/TMO/pixel_Commercial/mcfg_sw.mbn | Bin 111040 -> 0 bytes
+ .../NA/TMO_FI/pixel_Commercial/mcfg_sw.mbn    | Bin 115312 -> 0 bytes
+ .../pixel_TMO_RCS_Test/mcfg_sw.mbn            | Bin 114052 -> 0 bytes
+ .../NA/Telus/Commercial/pixel_CA/mcfg_sw.mbn  | Bin 109280 -> 0 bytes
+ .../Pixel/NA/Telus/Koodo/pixel_CA/mcfg_sw.mbn | Bin 111772 -> 0 bytes
+ .../Pixel/NA/Telus/Lab/pixel_CA/mcfg_sw.mbn   | Bin 110112 -> 0 bytes
+ .../NA/USCC/pixel_Commercial/mcfg_sw.mbn      | Bin 49420 -> 0 bytes
+ .../NA/USCC_FI/pixel_Commercial/mcfg_sw.mbn   | Bin 49408 -> 0 bytes
+ .../Pixel/NA/Verizon/pixel_hVoLTE/mcfg_sw.mbn | Bin 94212 -> 0 bytes
+ .../NA/Videotron/pixel_VoLTE/mcfg_sw.mbn      | Bin 107624 -> 0 bytes
+ .../NA/Visible/pixel_Visible/mcfg_sw.mbn      | Bin 90204 -> 0 bytes
+ .../Pixel/PTCRB/pixel_PTCRB/mcfg_sw.mbn       | Bin 47180 -> 0 bytes
+ .../Commercial/pixel_TW/mcfg_sw.mbn           | Bin 102152 -> 0 bytes
+ .../FarEastOne/pixel_Commercial/mcfg_sw.mbn   | Bin 101300 -> 0 bytes
+ .../Commercial/pixel_Singapore/mcfg_sw.mbn    | Bin 103124 -> 0 bytes
+ .../StarHub/Commercial/pixel_SG/mcfg_sw.mbn   | Bin 94684 -> 0 bytes
+ .../Pixel/SEA/TM/pixel_Commercial/mcfg_sw.mbn | Bin 100996 -> 0 bytes
+ .../Pixel/TestSIM/pixel_TestSIM/mcfg_sw.mbn   | Bin 18616 -> 0 bytes
+ .../common/Ubigi/pixel_Ubigi/mcfg_sw.mbn      | Bin 70868 -> 0 bytes
+ .../WildCard/pixel_WildCard/mcfg_sw.mbn       | Bin 69672 -> 0 bytes
+ .../sm8150.genp.prod/Default/mcfg_sw.mbn      | Bin 78468 -> 0 bytes
+ .../etc/avium/volte/stock/mcfg_sw/mbn_sw.dig  |   1 -
+ .../etc/avium/volte/stock/mcfg_sw/mbn_sw.txt  |  77 --------
+ 165 files changed, 6 insertions(+), 327 deletions(-)
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Airtel/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/DCM/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/IDEA/Commercial/pixel_IN/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/KDDI/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Rakuten/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Reliance/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/SBM/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Vodafone/Commercial/pixel_IN/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/AUNZ/Optus/Commercial/pixel_AU/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/AUNZ/Telstra/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/AUNZ/Vodafone/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Bouygues/Commercial/pixel_France/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/DT/Commercial/pixel_NL/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/DT/VoLTE/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/EE/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/ESN/Commercial/pixel_UK/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Free/Commercial/pixel_Free/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/H3G/Commercial/pixel_UK/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/ID/Commercial/pixel_UK/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_France/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_Spain/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/SFR/Commercial/pixel_FR/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Swisscom/Commercial/pixel_Swiss/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/TIM/Commercial/pixel_Italy/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_DE/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_UK/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/Lab/VoLTE/pixel_Germany/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Germany/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Italy/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Netherlands/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Spain/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Turkey/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_UK/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/ATT/pixel_FirstNet/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/ATT/pixel_VoLTE/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell/Commercial/pixel_CA/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell_mvno/Lucky/pixel_CA/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell_mvno/MTS/pixel_CA/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell_mvno/Solo_PC/pixel_CA/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/CBRS/pixel_CBRS/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/CBRS_Chatr/pixel_CBRS_Chatr/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/CSpire/VoLTE/pixel_CSpire/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Cellcom/pixel_Cellcom/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Cellcom_Core/pixel_Cellcom_Core/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Cricket/pixel_Cricket/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Freedom/pixel_VoLTE/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Inland/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/LLA/pixel_LLA/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers/Commercial/pixel_CA/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Chatr/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_TbayCity/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Ztar/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Spectrum_Data/pixel_Spectrum_Data/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Sprint/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Sprint_FI/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Sprint_Fi_data/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/TMO/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/TMO_FI/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/TMO_RCS_Test/pixel_TMO_RCS_Test/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Telus/Commercial/pixel_CA/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Telus/Koodo/pixel_CA/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Telus/Lab/pixel_CA/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/USCC/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/USCC_FI/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Verizon/pixel_hVoLTE/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Videotron/pixel_VoLTE/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Visible/pixel_Visible/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/PTCRB/pixel_PTCRB/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/ChunghwaTel/Commercial/pixel_TW/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/FarEastOne/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/Singtel/Commercial/pixel_Singapore/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/StarHub/Commercial/pixel_SG/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/TM/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/TestSIM/pixel_TestSIM/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/common/Ubigi/pixel_Ubigi/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/common/WildCard/pixel_WildCard/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/common/Default/sm8150.genp.prod/Default/mcfg_sw.mbn
+ delete mode 100755 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/cmcc/commerci/volte_op/mcfg_sw.mbn
+ delete mode 100755 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/cmhk/commerci/volte_op/mcfg_sw.mbn
+ delete mode 100755 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/ct/commerci/hvolte_o/mcfg_sw.mbn
+ delete mode 100755 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/ct/commerci/volte_op/mcfg_sw.mbn
+ delete mode 100755 prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/cu/commerci/volte/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/mbn_sw.dig
+ delete mode 100644 prebuilt/common/etc/avium/volte/cn/mcfg_sw/mbn_sw.txt
+ delete mode 100755 prebuilt/common/etc/avium/volte/cn/mcfg_sw/oem_sw.txt
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Airtel/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/DCM/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/IDEA/Commercial/pixel_IN/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/KDDI/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Rakuten/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Reliance/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/SBM/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Vodafone/Commercial/pixel_IN/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/AUNZ/Optus/Commercial/pixel_AU/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/AUNZ/Telstra/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/AUNZ/Vodafone/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Bouygues/Commercial/pixel_France/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/DT/Commercial/pixel_NL/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/DT/VoLTE/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/EE/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/ESN/Commercial/pixel_UK/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Free/Commercial/pixel_Free/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/H3G/Commercial/pixel_UK/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/ID/Commercial/pixel_UK/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_France/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_Spain/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/SFR/Commercial/pixel_FR/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Swisscom/Commercial/pixel_Swiss/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/TIM/Commercial/pixel_Italy/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_DE/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_UK/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/Lab/VoLTE/pixel_Germany/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Germany/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Italy/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Netherlands/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Spain/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Turkey/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_UK/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/ATT/pixel_FirstNet/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/ATT/pixel_VoLTE/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell/Commercial/pixel_CA/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell_mvno/Lucky/pixel_CA/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell_mvno/MTS/pixel_CA/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell_mvno/Solo_PC/pixel_CA/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/CBRS/pixel_CBRS/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/CBRS_Chatr/pixel_CBRS_Chatr/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/CSpire/VoLTE/pixel_CSpire/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Cellcom/pixel_Cellcom/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Cellcom_Core/pixel_Cellcom_Core/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Cricket/pixel_Cricket/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Freedom/pixel_VoLTE/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Inland/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/LLA/pixel_LLA/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers/Commercial/pixel_CA/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Chatr/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_TbayCity/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Ztar/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Spectrum_Data/pixel_Spectrum_Data/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Sprint/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Sprint_FI/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Sprint_Fi_data/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/TMO/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/TMO_FI/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/TMO_RCS_Test/pixel_TMO_RCS_Test/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Telus/Commercial/pixel_CA/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Telus/Koodo/pixel_CA/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Telus/Lab/pixel_CA/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/USCC/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/USCC_FI/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Verizon/pixel_hVoLTE/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Videotron/pixel_VoLTE/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Visible/pixel_Visible/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/PTCRB/pixel_PTCRB/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/ChunghwaTel/Commercial/pixel_TW/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/FarEastOne/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/Singtel/Commercial/pixel_Singapore/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/StarHub/Commercial/pixel_SG/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/TM/pixel_Commercial/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/TestSIM/pixel_TestSIM/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/common/Ubigi/pixel_Ubigi/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/common/WildCard/pixel_WildCard/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/common/Default/sm8150.genp.prod/Default/mcfg_sw.mbn
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/mbn_sw.dig
+ delete mode 100644 prebuilt/common/etc/avium/volte/stock/mcfg_sw/mbn_sw.txt
+
+diff --git a/config/volte.mk b/config/volte.mk
+index f5bb1b1..0317767 100644
+--- a/config/volte.mk
++++ b/config/volte.mk
+@@ -1,166 +1,6 @@
+-# Auto-generated VoLTE MBN sets for real switch
+-PRODUCT_COPY_FILES += \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Airtel/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Airtel/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/DCM/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/DCM/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/IDEA/Commercial/pixel_IN/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/IDEA/Commercial/pixel_IN/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/KDDI/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/KDDI/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Rakuten/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Rakuten/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Reliance/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Reliance/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/SBM/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/SBM/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Vodafone/Commercial/pixel_IN/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Vodafone/Commercial/pixel_IN/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/AUNZ/Optus/Commercial/pixel_AU/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/AUNZ/Optus/Commercial/pixel_AU/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/AUNZ/Telstra/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/AUNZ/Telstra/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/AUNZ/Vodafone/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/AUNZ/Vodafone/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Bouygues/Commercial/pixel_France/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Bouygues/Commercial/pixel_France/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/DT/Commercial/pixel_NL/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/DT/Commercial/pixel_NL/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/DT/VoLTE/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/DT/VoLTE/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/EE/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/EE/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/ESN/Commercial/pixel_UK/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/ESN/Commercial/pixel_UK/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Free/Commercial/pixel_Free/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Free/Commercial/pixel_Free/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/H3G/Commercial/pixel_UK/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/H3G/Commercial/pixel_UK/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/ID/Commercial/pixel_UK/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/ID/Commercial/pixel_UK/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_France/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_France/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_Spain/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_Spain/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/SFR/Commercial/pixel_FR/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/SFR/Commercial/pixel_FR/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Swisscom/Commercial/pixel_Swiss/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Swisscom/Commercial/pixel_Swiss/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/TIM/Commercial/pixel_Italy/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/TIM/Commercial/pixel_Italy/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_DE/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_DE/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_UK/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_UK/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/Lab/VoLTE/pixel_Germany/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/Lab/VoLTE/pixel_Germany/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Germany/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Germany/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Italy/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Italy/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Netherlands/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Netherlands/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Spain/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Spain/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Turkey/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Turkey/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_UK/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_UK/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/ATT/pixel_FirstNet/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/ATT/pixel_FirstNet/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/ATT/pixel_VoLTE/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/ATT/pixel_VoLTE/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell/Commercial/pixel_CA/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell/Commercial/pixel_CA/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell_mvno/Lucky/pixel_CA/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell_mvno/Lucky/pixel_CA/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell_mvno/MTS/pixel_CA/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell_mvno/MTS/pixel_CA/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell_mvno/Solo_PC/pixel_CA/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell_mvno/Solo_PC/pixel_CA/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/CBRS/pixel_CBRS/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/CBRS/pixel_CBRS/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/CBRS_Chatr/pixel_CBRS_Chatr/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/CBRS_Chatr/pixel_CBRS_Chatr/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/CSpire/VoLTE/pixel_CSpire/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/CSpire/VoLTE/pixel_CSpire/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Cellcom/pixel_Cellcom/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Cellcom/pixel_Cellcom/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Cellcom_Core/pixel_Cellcom_Core/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Cellcom_Core/pixel_Cellcom_Core/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Cricket/pixel_Cricket/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Cricket/pixel_Cricket/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Freedom/pixel_VoLTE/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Freedom/pixel_VoLTE/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Inland/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Inland/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/LLA/pixel_LLA/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/LLA/pixel_LLA/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers/Commercial/pixel_CA/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers/Commercial/pixel_CA/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Chatr/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Chatr/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_TbayCity/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_TbayCity/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Ztar/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Ztar/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Spectrum_Data/pixel_Spectrum_Data/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Spectrum_Data/pixel_Spectrum_Data/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Sprint/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Sprint/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Sprint_FI/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Sprint_FI/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Sprint_Fi_data/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Sprint_Fi_data/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/TMO/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/TMO/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/TMO_FI/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/TMO_FI/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/TMO_RCS_Test/pixel_TMO_RCS_Test/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/TMO_RCS_Test/pixel_TMO_RCS_Test/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Telus/Commercial/pixel_CA/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Telus/Commercial/pixel_CA/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Telus/Koodo/pixel_CA/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Telus/Koodo/pixel_CA/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Telus/Lab/pixel_CA/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Telus/Lab/pixel_CA/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/USCC/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/USCC/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/USCC_FI/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/USCC_FI/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Verizon/pixel_hVoLTE/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Verizon/pixel_hVoLTE/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Videotron/pixel_VoLTE/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Videotron/pixel_VoLTE/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Visible/pixel_Visible/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Visible/pixel_Visible/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/PTCRB/pixel_PTCRB/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/PTCRB/pixel_PTCRB/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/ChunghwaTel/Commercial/pixel_TW/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/ChunghwaTel/Commercial/pixel_TW/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/FarEastOne/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/FarEastOne/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/Singtel/Commercial/pixel_Singapore/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/Singtel/Commercial/pixel_Singapore/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/StarHub/Commercial/pixel_SG/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/StarHub/Commercial/pixel_SG/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/TM/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/TM/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/TestSIM/pixel_TestSIM/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/TestSIM/pixel_TestSIM/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/common/Ubigi/pixel_Ubigi/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/common/Ubigi/pixel_Ubigi/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/common/WildCard/pixel_WildCard/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/Pixel/common/WildCard/pixel_WildCard/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/common/Default/sm8150.genp.prod/Default/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/common/Default/sm8150.genp.prod/Default/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/cmcc/commerci/volte_op/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/cmcc/commerci/volte_op/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/cmhk/commerci/volte_op/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/cmhk/commerci/volte_op/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/ct/commerci/hvolte_o/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/ct/commerci/hvolte_o/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/ct/commerci/volte_op/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/ct/commerci/volte_op/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/cu/commerci/volte/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/cu/commerci/volte/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/mbn_sw.dig:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/mbn_sw.dig \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/mbn_sw.txt:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/mbn_sw.txt \
+-     vendor/avium/prebuilt/common/etc/avium/volte/cn/mcfg_sw/oem_sw.txt:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/cn/mcfg_sw/oem_sw.txt \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Airtel/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Airtel/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/DCM/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/DCM/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/IDEA/Commercial/pixel_IN/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/IDEA/Commercial/pixel_IN/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/KDDI/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/KDDI/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Rakuten/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Rakuten/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Reliance/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Reliance/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/SBM/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/SBM/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Vodafone/Commercial/pixel_IN/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Vodafone/Commercial/pixel_IN/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/AUNZ/Optus/Commercial/pixel_AU/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/AUNZ/Optus/Commercial/pixel_AU/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/AUNZ/Telstra/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/AUNZ/Telstra/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/AUNZ/Vodafone/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/AUNZ/Vodafone/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Bouygues/Commercial/pixel_France/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Bouygues/Commercial/pixel_France/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/DT/Commercial/pixel_NL/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/DT/Commercial/pixel_NL/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/DT/VoLTE/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/DT/VoLTE/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/EE/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/EE/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/ESN/Commercial/pixel_UK/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/ESN/Commercial/pixel_UK/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Free/Commercial/pixel_Free/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Free/Commercial/pixel_Free/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/H3G/Commercial/pixel_UK/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/H3G/Commercial/pixel_UK/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/ID/Commercial/pixel_UK/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/ID/Commercial/pixel_UK/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_France/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_France/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_Spain/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_Spain/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/SFR/Commercial/pixel_FR/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/SFR/Commercial/pixel_FR/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Swisscom/Commercial/pixel_Swiss/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Swisscom/Commercial/pixel_Swiss/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/TIM/Commercial/pixel_Italy/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/TIM/Commercial/pixel_Italy/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_DE/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_DE/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_UK/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_UK/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/Lab/VoLTE/pixel_Germany/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/Lab/VoLTE/pixel_Germany/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Germany/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Germany/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Italy/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Italy/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Netherlands/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Netherlands/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Spain/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Spain/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Turkey/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Turkey/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_UK/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_UK/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/ATT/pixel_FirstNet/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/ATT/pixel_FirstNet/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/ATT/pixel_VoLTE/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/ATT/pixel_VoLTE/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell/Commercial/pixel_CA/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell/Commercial/pixel_CA/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell_mvno/Lucky/pixel_CA/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell_mvno/Lucky/pixel_CA/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell_mvno/MTS/pixel_CA/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell_mvno/MTS/pixel_CA/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell_mvno/Solo_PC/pixel_CA/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell_mvno/Solo_PC/pixel_CA/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/CBRS/pixel_CBRS/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/CBRS/pixel_CBRS/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/CBRS_Chatr/pixel_CBRS_Chatr/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/CBRS_Chatr/pixel_CBRS_Chatr/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/CSpire/VoLTE/pixel_CSpire/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/CSpire/VoLTE/pixel_CSpire/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Cellcom/pixel_Cellcom/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Cellcom/pixel_Cellcom/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Cellcom_Core/pixel_Cellcom_Core/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Cellcom_Core/pixel_Cellcom_Core/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Cricket/pixel_Cricket/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Cricket/pixel_Cricket/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Freedom/pixel_VoLTE/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Freedom/pixel_VoLTE/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Inland/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Inland/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/LLA/pixel_LLA/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/LLA/pixel_LLA/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers/Commercial/pixel_CA/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers/Commercial/pixel_CA/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Chatr/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Chatr/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_TbayCity/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_TbayCity/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Ztar/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Ztar/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Spectrum_Data/pixel_Spectrum_Data/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Spectrum_Data/pixel_Spectrum_Data/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Sprint/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Sprint/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Sprint_FI/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Sprint_FI/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Sprint_Fi_data/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Sprint_Fi_data/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/TMO/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/TMO/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/TMO_FI/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/TMO_FI/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/TMO_RCS_Test/pixel_TMO_RCS_Test/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/TMO_RCS_Test/pixel_TMO_RCS_Test/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Telus/Commercial/pixel_CA/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Telus/Commercial/pixel_CA/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Telus/Koodo/pixel_CA/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Telus/Koodo/pixel_CA/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Telus/Lab/pixel_CA/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Telus/Lab/pixel_CA/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/USCC/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/USCC/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/USCC_FI/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/USCC_FI/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Verizon/pixel_hVoLTE/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Verizon/pixel_hVoLTE/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Videotron/pixel_VoLTE/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Videotron/pixel_VoLTE/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Visible/pixel_Visible/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Visible/pixel_Visible/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/PTCRB/pixel_PTCRB/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/PTCRB/pixel_PTCRB/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/ChunghwaTel/Commercial/pixel_TW/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/ChunghwaTel/Commercial/pixel_TW/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/FarEastOne/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/FarEastOne/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/Singtel/Commercial/pixel_Singapore/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/Singtel/Commercial/pixel_Singapore/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/StarHub/Commercial/pixel_SG/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/StarHub/Commercial/pixel_SG/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/TM/pixel_Commercial/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/TM/pixel_Commercial/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/TestSIM/pixel_TestSIM/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/TestSIM/pixel_TestSIM/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/common/Ubigi/pixel_Ubigi/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/common/Ubigi/pixel_Ubigi/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/common/WildCard/pixel_WildCard/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/Pixel/common/WildCard/pixel_WildCard/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/common/Default/sm8150.genp.prod/Default/mcfg_sw.mbn:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/generic/common/Default/sm8150.genp.prod/Default/mcfg_sw.mbn \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/mbn_sw.dig:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/mbn_sw.dig \
+-     vendor/avium/prebuilt/common/etc/avium/volte/stock/mcfg_sw/mbn_sw.txt:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/avium/volte/stock/mcfg_sw/mbn_sw.txt
++# AviumUI: the China VoLTE MBN set is shipped inside the vendor image by
++# vendor/google/flame (commit 65c8d75, oem_sw.txt + mbn_sw.dig + 5 mbn files),
++# which is exactly what the VoLTE-Patch-for-Pixel4 module does. The switch only
++# drives the module's properties at boot, so no extra copy into system_ext is
++# needed (the earlier copy was 17 MB of dead weight, and bind-mounting it broke
++# SELinux: rfs_access may only read vendor_file, not system_file).
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Airtel/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Airtel/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 5574292..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Airtel/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/DCM/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/DCM/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 6890b25..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/DCM/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/IDEA/Commercial/pixel_IN/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/IDEA/Commercial/pixel_IN/mcfg_sw.mbn
+deleted file mode 100644
+index d91154a..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/IDEA/Commercial/pixel_IN/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/KDDI/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/KDDI/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 56bde54..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/KDDI/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Rakuten/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Rakuten/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index f9e8910..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Rakuten/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Reliance/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Reliance/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 479354d..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Reliance/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/SBM/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/SBM/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index e7ca1d4..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/SBM/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Vodafone/Commercial/pixel_IN/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Vodafone/Commercial/pixel_IN/mcfg_sw.mbn
+deleted file mode 100644
+index e94a08e..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/APAC/Vodafone/Commercial/pixel_IN/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/AUNZ/Optus/Commercial/pixel_AU/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/AUNZ/Optus/Commercial/pixel_AU/mcfg_sw.mbn
+deleted file mode 100644
+index 46104b2..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/AUNZ/Optus/Commercial/pixel_AU/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/AUNZ/Telstra/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/AUNZ/Telstra/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 3479f80..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/AUNZ/Telstra/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/AUNZ/Vodafone/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/AUNZ/Vodafone/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 757ef15..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/AUNZ/Vodafone/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Bouygues/Commercial/pixel_France/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Bouygues/Commercial/pixel_France/mcfg_sw.mbn
+deleted file mode 100644
+index 69d3e52..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Bouygues/Commercial/pixel_France/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/DT/Commercial/pixel_NL/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/DT/Commercial/pixel_NL/mcfg_sw.mbn
+deleted file mode 100644
+index 7d5d09a..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/DT/Commercial/pixel_NL/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/DT/VoLTE/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/DT/VoLTE/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 2c91845..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/DT/VoLTE/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/EE/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/EE/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 81fac7c..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/EE/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/ESN/Commercial/pixel_UK/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/ESN/Commercial/pixel_UK/mcfg_sw.mbn
+deleted file mode 100644
+index dccf551..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/ESN/Commercial/pixel_UK/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Free/Commercial/pixel_Free/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Free/Commercial/pixel_Free/mcfg_sw.mbn
+deleted file mode 100644
+index 9a306f7..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Free/Commercial/pixel_Free/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/H3G/Commercial/pixel_UK/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/H3G/Commercial/pixel_UK/mcfg_sw.mbn
+deleted file mode 100644
+index 1cb1dd0..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/H3G/Commercial/pixel_UK/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/ID/Commercial/pixel_UK/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/ID/Commercial/pixel_UK/mcfg_sw.mbn
+deleted file mode 100644
+index 225c8ab..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/ID/Commercial/pixel_UK/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_France/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_France/mcfg_sw.mbn
+deleted file mode 100644
+index 658682a..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_France/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_Spain/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_Spain/mcfg_sw.mbn
+deleted file mode 100644
+index c3c2d64..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_Spain/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/SFR/Commercial/pixel_FR/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/SFR/Commercial/pixel_FR/mcfg_sw.mbn
+deleted file mode 100644
+index 4225ca7..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/SFR/Commercial/pixel_FR/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Swisscom/Commercial/pixel_Swiss/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Swisscom/Commercial/pixel_Swiss/mcfg_sw.mbn
+deleted file mode 100644
+index 4f056da..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Swisscom/Commercial/pixel_Swiss/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/TIM/Commercial/pixel_Italy/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/TIM/Commercial/pixel_Italy/mcfg_sw.mbn
+deleted file mode 100644
+index 24a17fd..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/TIM/Commercial/pixel_Italy/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_DE/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_DE/mcfg_sw.mbn
+deleted file mode 100644
+index 75bad05..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_DE/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_UK/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_UK/mcfg_sw.mbn
+deleted file mode 100644
+index 3fe5d82..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_UK/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/Lab/VoLTE/pixel_Germany/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/Lab/VoLTE/pixel_Germany/mcfg_sw.mbn
+deleted file mode 100644
+index ae0b0d7..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/Lab/VoLTE/pixel_Germany/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Germany/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Germany/mcfg_sw.mbn
+deleted file mode 100644
+index c59c8aa..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Germany/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Italy/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Italy/mcfg_sw.mbn
+deleted file mode 100644
+index 622586c..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Italy/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Netherlands/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Netherlands/mcfg_sw.mbn
+deleted file mode 100644
+index 316b570..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Netherlands/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Spain/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Spain/mcfg_sw.mbn
+deleted file mode 100644
+index e5f36b6..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Spain/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Turkey/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Turkey/mcfg_sw.mbn
+deleted file mode 100644
+index 60031b9..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Turkey/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_UK/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_UK/mcfg_sw.mbn
+deleted file mode 100644
+index 4cb6907..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_UK/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/ATT/pixel_FirstNet/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/ATT/pixel_FirstNet/mcfg_sw.mbn
+deleted file mode 100644
+index 3abcd6f..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/ATT/pixel_FirstNet/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/ATT/pixel_VoLTE/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/ATT/pixel_VoLTE/mcfg_sw.mbn
+deleted file mode 100644
+index 99c785c..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/ATT/pixel_VoLTE/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell/Commercial/pixel_CA/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell/Commercial/pixel_CA/mcfg_sw.mbn
+deleted file mode 100644
+index 4f2a3f5..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell/Commercial/pixel_CA/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell_mvno/Lucky/pixel_CA/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell_mvno/Lucky/pixel_CA/mcfg_sw.mbn
+deleted file mode 100644
+index bbda914..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell_mvno/Lucky/pixel_CA/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell_mvno/MTS/pixel_CA/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell_mvno/MTS/pixel_CA/mcfg_sw.mbn
+deleted file mode 100644
+index f1286a5..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell_mvno/MTS/pixel_CA/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell_mvno/Solo_PC/pixel_CA/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell_mvno/Solo_PC/pixel_CA/mcfg_sw.mbn
+deleted file mode 100644
+index 7f9d7f6..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Bell_mvno/Solo_PC/pixel_CA/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/CBRS/pixel_CBRS/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/CBRS/pixel_CBRS/mcfg_sw.mbn
+deleted file mode 100644
+index 7ecc89d..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/CBRS/pixel_CBRS/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/CBRS_Chatr/pixel_CBRS_Chatr/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/CBRS_Chatr/pixel_CBRS_Chatr/mcfg_sw.mbn
+deleted file mode 100644
+index 259638d..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/CBRS_Chatr/pixel_CBRS_Chatr/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/CSpire/VoLTE/pixel_CSpire/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/CSpire/VoLTE/pixel_CSpire/mcfg_sw.mbn
+deleted file mode 100644
+index e5de71b..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/CSpire/VoLTE/pixel_CSpire/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Cellcom/pixel_Cellcom/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Cellcom/pixel_Cellcom/mcfg_sw.mbn
+deleted file mode 100644
+index 78e81fc..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Cellcom/pixel_Cellcom/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Cellcom_Core/pixel_Cellcom_Core/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Cellcom_Core/pixel_Cellcom_Core/mcfg_sw.mbn
+deleted file mode 100644
+index 5fd6700..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Cellcom_Core/pixel_Cellcom_Core/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Cricket/pixel_Cricket/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Cricket/pixel_Cricket/mcfg_sw.mbn
+deleted file mode 100644
+index 4e54193..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Cricket/pixel_Cricket/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Freedom/pixel_VoLTE/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Freedom/pixel_VoLTE/mcfg_sw.mbn
+deleted file mode 100644
+index e65f68c..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Freedom/pixel_VoLTE/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Inland/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Inland/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index dc5b4d1..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Inland/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/LLA/pixel_LLA/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/LLA/pixel_LLA/mcfg_sw.mbn
+deleted file mode 100644
+index 177454a..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/LLA/pixel_LLA/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers/Commercial/pixel_CA/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers/Commercial/pixel_CA/mcfg_sw.mbn
+deleted file mode 100644
+index 46c4a4e..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers/Commercial/pixel_CA/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Chatr/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Chatr/mcfg_sw.mbn
+deleted file mode 100644
+index 40b1f7d..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Chatr/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_TbayCity/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_TbayCity/mcfg_sw.mbn
+deleted file mode 100644
+index 7858a94..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_TbayCity/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Ztar/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Ztar/mcfg_sw.mbn
+deleted file mode 100644
+index 962cc76..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Ztar/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Spectrum_Data/pixel_Spectrum_Data/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Spectrum_Data/pixel_Spectrum_Data/mcfg_sw.mbn
+deleted file mode 100644
+index ce9f6dc..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Spectrum_Data/pixel_Spectrum_Data/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Sprint/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Sprint/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 460178b..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Sprint/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Sprint_FI/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Sprint_FI/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index c8db318..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Sprint_FI/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Sprint_Fi_data/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Sprint_Fi_data/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 4050f2f..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Sprint_Fi_data/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/TMO/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/TMO/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 42f5bc5..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/TMO/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/TMO_FI/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/TMO_FI/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index ba32531..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/TMO_FI/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/TMO_RCS_Test/pixel_TMO_RCS_Test/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/TMO_RCS_Test/pixel_TMO_RCS_Test/mcfg_sw.mbn
+deleted file mode 100644
+index b6f9264..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/TMO_RCS_Test/pixel_TMO_RCS_Test/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Telus/Commercial/pixel_CA/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Telus/Commercial/pixel_CA/mcfg_sw.mbn
+deleted file mode 100644
+index cc35883..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Telus/Commercial/pixel_CA/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Telus/Koodo/pixel_CA/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Telus/Koodo/pixel_CA/mcfg_sw.mbn
+deleted file mode 100644
+index 57a1a19..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Telus/Koodo/pixel_CA/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Telus/Lab/pixel_CA/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Telus/Lab/pixel_CA/mcfg_sw.mbn
+deleted file mode 100644
+index b83f675..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Telus/Lab/pixel_CA/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/USCC/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/USCC/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index b9c502d..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/USCC/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/USCC_FI/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/USCC_FI/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 54aaf36..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/USCC_FI/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Verizon/pixel_hVoLTE/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Verizon/pixel_hVoLTE/mcfg_sw.mbn
+deleted file mode 100644
+index 9ef9ab3..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Verizon/pixel_hVoLTE/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Videotron/pixel_VoLTE/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Videotron/pixel_VoLTE/mcfg_sw.mbn
+deleted file mode 100644
+index ec6f233..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Videotron/pixel_VoLTE/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Visible/pixel_Visible/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Visible/pixel_Visible/mcfg_sw.mbn
+deleted file mode 100644
+index 5c06a2a..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/NA/Visible/pixel_Visible/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/PTCRB/pixel_PTCRB/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/PTCRB/pixel_PTCRB/mcfg_sw.mbn
+deleted file mode 100644
+index c9415ad..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/PTCRB/pixel_PTCRB/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/ChunghwaTel/Commercial/pixel_TW/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/ChunghwaTel/Commercial/pixel_TW/mcfg_sw.mbn
+deleted file mode 100644
+index 9f5ff92..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/ChunghwaTel/Commercial/pixel_TW/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/FarEastOne/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/FarEastOne/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index f1ef85a..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/FarEastOne/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/Singtel/Commercial/pixel_Singapore/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/Singtel/Commercial/pixel_Singapore/mcfg_sw.mbn
+deleted file mode 100644
+index 232422f..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/Singtel/Commercial/pixel_Singapore/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/StarHub/Commercial/pixel_SG/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/StarHub/Commercial/pixel_SG/mcfg_sw.mbn
+deleted file mode 100644
+index 6571d47..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/StarHub/Commercial/pixel_SG/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/TM/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/TM/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 812a3e8..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/SEA/TM/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/TestSIM/pixel_TestSIM/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/TestSIM/pixel_TestSIM/mcfg_sw.mbn
+deleted file mode 100644
+index 7e48813..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/TestSIM/pixel_TestSIM/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/common/Ubigi/pixel_Ubigi/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/common/Ubigi/pixel_Ubigi/mcfg_sw.mbn
+deleted file mode 100644
+index 7daa1e2..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/common/Ubigi/pixel_Ubigi/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/common/WildCard/pixel_WildCard/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/common/WildCard/pixel_WildCard/mcfg_sw.mbn
+deleted file mode 100644
+index 3cc1344..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/Pixel/common/WildCard/pixel_WildCard/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/common/Default/sm8150.genp.prod/Default/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/common/Default/sm8150.genp.prod/Default/mcfg_sw.mbn
+deleted file mode 100644
+index d45c1ec..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/common/Default/sm8150.genp.prod/Default/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/cmcc/commerci/volte_op/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/cmcc/commerci/volte_op/mcfg_sw.mbn
+deleted file mode 100755
+index b30be08..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/cmcc/commerci/volte_op/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/cmhk/commerci/volte_op/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/cmhk/commerci/volte_op/mcfg_sw.mbn
+deleted file mode 100755
+index fec43c6..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/cmhk/commerci/volte_op/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/ct/commerci/hvolte_o/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/ct/commerci/hvolte_o/mcfg_sw.mbn
+deleted file mode 100755
+index 712bbcd..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/ct/commerci/hvolte_o/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/ct/commerci/volte_op/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/ct/commerci/volte_op/mcfg_sw.mbn
+deleted file mode 100755
+index 717b137..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/ct/commerci/volte_op/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/cu/commerci/volte/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/cu/commerci/volte/mcfg_sw.mbn
+deleted file mode 100755
+index 4fe8694..0000000
+Binary files a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/generic/mi9t/china/cu/commerci/volte/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/mbn_sw.dig b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/mbn_sw.dig
+deleted file mode 100644
+index 07ad269..0000000
+--- a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/mbn_sw.dig
++++ /dev/null
+@@ -1 +0,0 @@
+-q�@9�ѡ�mQ�%����6�va�W��N����
+\ No newline at end of file
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/mbn_sw.txt b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/mbn_sw.txt
+deleted file mode 100644
+index 344d4f3..0000000
+--- a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/mbn_sw.txt
++++ /dev/null
+@@ -1,77 +0,0 @@
+-mcfg_sw/generic/Pixel/APAC/Airtel/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/APAC/DCM/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/APAC/IDEA/Commercial/pixel_IN/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/APAC/KDDI/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/APAC/Rakuten/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/APAC/Reliance/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/APAC/SBM/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/APAC/Vodafone/Commercial/pixel_IN/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/AUNZ/Optus/Commercial/pixel_AU/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/AUNZ/Telstra/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/AUNZ/Vodafone/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Bouygues/Commercial/pixel_France/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/DT/Commercial/pixel_NL/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/DT/VoLTE/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/EE/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/ESN/Commercial/pixel_UK/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Free/Commercial/pixel_Free/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/H3G/Commercial/pixel_UK/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/ID/Commercial/pixel_UK/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_France/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_Spain/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/SFR/Commercial/pixel_FR/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Swisscom/Commercial/pixel_Swiss/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/TIM/Commercial/pixel_Italy/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_DE/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_UK/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Vodafone/Lab/VoLTE/pixel_Germany/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Germany/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Italy/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Netherlands/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Spain/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Turkey/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_UK/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/ATT/pixel_FirstNet/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/ATT/pixel_VoLTE/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Bell/Commercial/pixel_CA/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Bell_mvno/Lucky/pixel_CA/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Bell_mvno/MTS/pixel_CA/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Bell_mvno/Solo_PC/pixel_CA/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/CBRS/pixel_CBRS/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/CBRS_Chatr/pixel_CBRS_Chatr/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/CSpire/VoLTE/pixel_CSpire/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Cellcom/pixel_Cellcom/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Cellcom_Core/pixel_Cellcom_Core/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Cricket/pixel_Cricket/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Freedom/pixel_VoLTE/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Inland/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/LLA/pixel_LLA/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Rogers/Commercial/pixel_CA/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Chatr/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_TbayCity/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Ztar/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Spectrum_Data/pixel_Spectrum_Data/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Sprint/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Sprint_FI/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Sprint_Fi_data/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/TMO/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/TMO_FI/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/TMO_RCS_Test/pixel_TMO_RCS_Test/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Telus/Commercial/pixel_CA/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Telus/Koodo/pixel_CA/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Telus/Lab/pixel_CA/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/USCC/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/USCC_FI/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Verizon/pixel_hVoLTE/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Videotron/pixel_VoLTE/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Visible/pixel_Visible/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/PTCRB/pixel_PTCRB/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/SEA/ChunghwaTel/Commercial/pixel_TW/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/SEA/FarEastOne/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/SEA/Singtel/Commercial/pixel_Singapore/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/SEA/StarHub/Commercial/pixel_SG/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/SEA/TM/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/TestSIM/pixel_TestSIM/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/common/Ubigi/pixel_Ubigi/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/common/WildCard/pixel_WildCard/mcfg_sw.mbn
+-mcfg_sw/generic/common/Default/sm8150.genp.prod/Default/mcfg_sw.mbn
+\ No newline at end of file
+diff --git a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/oem_sw.txt b/prebuilt/common/etc/avium/volte/cn/mcfg_sw/oem_sw.txt
+deleted file mode 100755
+index d9de89e..0000000
+--- a/prebuilt/common/etc/avium/volte/cn/mcfg_sw/oem_sw.txt
++++ /dev/null
+@@ -1,5 +0,0 @@
+-mcfg_sw/generic/mi9t/china/cmcc/commerci/volte_op/mcfg_sw.mbn
+-mcfg_sw/generic/mi9t/china/cu/commerci/volte/mcfg_sw.mbn
+-mcfg_sw/generic/mi9t/china/ct/commerci/volte_op/mcfg_sw.mbn
+-mcfg_sw/generic/mi9t/china/ct/commerci/hvolte_o/mcfg_sw.mbn
+-mcfg_sw/generic/mi9t/china/cmhk/commerci/volte_op/mcfg_sw.mbn
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Airtel/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Airtel/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 5574292..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Airtel/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/DCM/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/DCM/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 6890b25..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/DCM/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/IDEA/Commercial/pixel_IN/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/IDEA/Commercial/pixel_IN/mcfg_sw.mbn
+deleted file mode 100644
+index d91154a..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/IDEA/Commercial/pixel_IN/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/KDDI/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/KDDI/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 56bde54..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/KDDI/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Rakuten/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Rakuten/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index f9e8910..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Rakuten/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Reliance/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Reliance/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 479354d..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Reliance/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/SBM/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/SBM/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index e7ca1d4..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/SBM/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Vodafone/Commercial/pixel_IN/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Vodafone/Commercial/pixel_IN/mcfg_sw.mbn
+deleted file mode 100644
+index e94a08e..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/APAC/Vodafone/Commercial/pixel_IN/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/AUNZ/Optus/Commercial/pixel_AU/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/AUNZ/Optus/Commercial/pixel_AU/mcfg_sw.mbn
+deleted file mode 100644
+index 46104b2..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/AUNZ/Optus/Commercial/pixel_AU/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/AUNZ/Telstra/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/AUNZ/Telstra/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 3479f80..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/AUNZ/Telstra/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/AUNZ/Vodafone/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/AUNZ/Vodafone/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 757ef15..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/AUNZ/Vodafone/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Bouygues/Commercial/pixel_France/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Bouygues/Commercial/pixel_France/mcfg_sw.mbn
+deleted file mode 100644
+index 69d3e52..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Bouygues/Commercial/pixel_France/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/DT/Commercial/pixel_NL/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/DT/Commercial/pixel_NL/mcfg_sw.mbn
+deleted file mode 100644
+index 7d5d09a..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/DT/Commercial/pixel_NL/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/DT/VoLTE/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/DT/VoLTE/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 2c91845..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/DT/VoLTE/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/EE/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/EE/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 81fac7c..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/EE/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/ESN/Commercial/pixel_UK/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/ESN/Commercial/pixel_UK/mcfg_sw.mbn
+deleted file mode 100644
+index dccf551..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/ESN/Commercial/pixel_UK/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Free/Commercial/pixel_Free/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Free/Commercial/pixel_Free/mcfg_sw.mbn
+deleted file mode 100644
+index 9a306f7..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Free/Commercial/pixel_Free/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/H3G/Commercial/pixel_UK/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/H3G/Commercial/pixel_UK/mcfg_sw.mbn
+deleted file mode 100644
+index 1cb1dd0..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/H3G/Commercial/pixel_UK/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/ID/Commercial/pixel_UK/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/ID/Commercial/pixel_UK/mcfg_sw.mbn
+deleted file mode 100644
+index 225c8ab..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/ID/Commercial/pixel_UK/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_France/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_France/mcfg_sw.mbn
+deleted file mode 100644
+index 658682a..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_France/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_Spain/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_Spain/mcfg_sw.mbn
+deleted file mode 100644
+index c3c2d64..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_Spain/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/SFR/Commercial/pixel_FR/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/SFR/Commercial/pixel_FR/mcfg_sw.mbn
+deleted file mode 100644
+index 4225ca7..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/SFR/Commercial/pixel_FR/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Swisscom/Commercial/pixel_Swiss/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Swisscom/Commercial/pixel_Swiss/mcfg_sw.mbn
+deleted file mode 100644
+index 4f056da..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Swisscom/Commercial/pixel_Swiss/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/TIM/Commercial/pixel_Italy/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/TIM/Commercial/pixel_Italy/mcfg_sw.mbn
+deleted file mode 100644
+index 24a17fd..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/TIM/Commercial/pixel_Italy/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_DE/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_DE/mcfg_sw.mbn
+deleted file mode 100644
+index 75bad05..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_DE/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_UK/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_UK/mcfg_sw.mbn
+deleted file mode 100644
+index 3fe5d82..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_UK/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/Lab/VoLTE/pixel_Germany/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/Lab/VoLTE/pixel_Germany/mcfg_sw.mbn
+deleted file mode 100644
+index ae0b0d7..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/Lab/VoLTE/pixel_Germany/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Germany/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Germany/mcfg_sw.mbn
+deleted file mode 100644
+index c59c8aa..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Germany/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Italy/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Italy/mcfg_sw.mbn
+deleted file mode 100644
+index 622586c..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Italy/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Netherlands/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Netherlands/mcfg_sw.mbn
+deleted file mode 100644
+index 316b570..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Netherlands/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Spain/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Spain/mcfg_sw.mbn
+deleted file mode 100644
+index e5f36b6..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Spain/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Turkey/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Turkey/mcfg_sw.mbn
+deleted file mode 100644
+index 60031b9..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Turkey/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_UK/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_UK/mcfg_sw.mbn
+deleted file mode 100644
+index 4cb6907..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_UK/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/ATT/pixel_FirstNet/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/ATT/pixel_FirstNet/mcfg_sw.mbn
+deleted file mode 100644
+index 3abcd6f..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/ATT/pixel_FirstNet/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/ATT/pixel_VoLTE/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/ATT/pixel_VoLTE/mcfg_sw.mbn
+deleted file mode 100644
+index 99c785c..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/ATT/pixel_VoLTE/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell/Commercial/pixel_CA/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell/Commercial/pixel_CA/mcfg_sw.mbn
+deleted file mode 100644
+index 4f2a3f5..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell/Commercial/pixel_CA/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell_mvno/Lucky/pixel_CA/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell_mvno/Lucky/pixel_CA/mcfg_sw.mbn
+deleted file mode 100644
+index bbda914..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell_mvno/Lucky/pixel_CA/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell_mvno/MTS/pixel_CA/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell_mvno/MTS/pixel_CA/mcfg_sw.mbn
+deleted file mode 100644
+index f1286a5..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell_mvno/MTS/pixel_CA/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell_mvno/Solo_PC/pixel_CA/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell_mvno/Solo_PC/pixel_CA/mcfg_sw.mbn
+deleted file mode 100644
+index 7f9d7f6..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Bell_mvno/Solo_PC/pixel_CA/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/CBRS/pixel_CBRS/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/CBRS/pixel_CBRS/mcfg_sw.mbn
+deleted file mode 100644
+index 7ecc89d..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/CBRS/pixel_CBRS/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/CBRS_Chatr/pixel_CBRS_Chatr/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/CBRS_Chatr/pixel_CBRS_Chatr/mcfg_sw.mbn
+deleted file mode 100644
+index 259638d..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/CBRS_Chatr/pixel_CBRS_Chatr/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/CSpire/VoLTE/pixel_CSpire/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/CSpire/VoLTE/pixel_CSpire/mcfg_sw.mbn
+deleted file mode 100644
+index e5de71b..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/CSpire/VoLTE/pixel_CSpire/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Cellcom/pixel_Cellcom/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Cellcom/pixel_Cellcom/mcfg_sw.mbn
+deleted file mode 100644
+index 78e81fc..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Cellcom/pixel_Cellcom/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Cellcom_Core/pixel_Cellcom_Core/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Cellcom_Core/pixel_Cellcom_Core/mcfg_sw.mbn
+deleted file mode 100644
+index 5fd6700..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Cellcom_Core/pixel_Cellcom_Core/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Cricket/pixel_Cricket/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Cricket/pixel_Cricket/mcfg_sw.mbn
+deleted file mode 100644
+index 4e54193..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Cricket/pixel_Cricket/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Freedom/pixel_VoLTE/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Freedom/pixel_VoLTE/mcfg_sw.mbn
+deleted file mode 100644
+index e65f68c..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Freedom/pixel_VoLTE/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Inland/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Inland/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index dc5b4d1..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Inland/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/LLA/pixel_LLA/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/LLA/pixel_LLA/mcfg_sw.mbn
+deleted file mode 100644
+index 177454a..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/LLA/pixel_LLA/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers/Commercial/pixel_CA/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers/Commercial/pixel_CA/mcfg_sw.mbn
+deleted file mode 100644
+index 46c4a4e..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers/Commercial/pixel_CA/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Chatr/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Chatr/mcfg_sw.mbn
+deleted file mode 100644
+index 40b1f7d..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Chatr/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_TbayCity/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_TbayCity/mcfg_sw.mbn
+deleted file mode 100644
+index 7858a94..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_TbayCity/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Ztar/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Ztar/mcfg_sw.mbn
+deleted file mode 100644
+index 962cc76..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Ztar/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Spectrum_Data/pixel_Spectrum_Data/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Spectrum_Data/pixel_Spectrum_Data/mcfg_sw.mbn
+deleted file mode 100644
+index ce9f6dc..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Spectrum_Data/pixel_Spectrum_Data/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Sprint/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Sprint/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 460178b..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Sprint/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Sprint_FI/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Sprint_FI/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index c8db318..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Sprint_FI/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Sprint_Fi_data/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Sprint_Fi_data/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 4050f2f..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Sprint_Fi_data/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/TMO/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/TMO/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 42f5bc5..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/TMO/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/TMO_FI/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/TMO_FI/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index ba32531..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/TMO_FI/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/TMO_RCS_Test/pixel_TMO_RCS_Test/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/TMO_RCS_Test/pixel_TMO_RCS_Test/mcfg_sw.mbn
+deleted file mode 100644
+index b6f9264..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/TMO_RCS_Test/pixel_TMO_RCS_Test/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Telus/Commercial/pixel_CA/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Telus/Commercial/pixel_CA/mcfg_sw.mbn
+deleted file mode 100644
+index cc35883..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Telus/Commercial/pixel_CA/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Telus/Koodo/pixel_CA/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Telus/Koodo/pixel_CA/mcfg_sw.mbn
+deleted file mode 100644
+index 57a1a19..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Telus/Koodo/pixel_CA/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Telus/Lab/pixel_CA/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Telus/Lab/pixel_CA/mcfg_sw.mbn
+deleted file mode 100644
+index b83f675..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Telus/Lab/pixel_CA/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/USCC/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/USCC/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index b9c502d..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/USCC/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/USCC_FI/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/USCC_FI/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 54aaf36..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/USCC_FI/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Verizon/pixel_hVoLTE/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Verizon/pixel_hVoLTE/mcfg_sw.mbn
+deleted file mode 100644
+index 9ef9ab3..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Verizon/pixel_hVoLTE/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Videotron/pixel_VoLTE/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Videotron/pixel_VoLTE/mcfg_sw.mbn
+deleted file mode 100644
+index ec6f233..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Videotron/pixel_VoLTE/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Visible/pixel_Visible/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Visible/pixel_Visible/mcfg_sw.mbn
+deleted file mode 100644
+index 5c06a2a..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/NA/Visible/pixel_Visible/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/PTCRB/pixel_PTCRB/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/PTCRB/pixel_PTCRB/mcfg_sw.mbn
+deleted file mode 100644
+index c9415ad..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/PTCRB/pixel_PTCRB/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/ChunghwaTel/Commercial/pixel_TW/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/ChunghwaTel/Commercial/pixel_TW/mcfg_sw.mbn
+deleted file mode 100644
+index 9f5ff92..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/ChunghwaTel/Commercial/pixel_TW/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/FarEastOne/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/FarEastOne/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index f1ef85a..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/FarEastOne/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/Singtel/Commercial/pixel_Singapore/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/Singtel/Commercial/pixel_Singapore/mcfg_sw.mbn
+deleted file mode 100644
+index 232422f..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/Singtel/Commercial/pixel_Singapore/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/StarHub/Commercial/pixel_SG/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/StarHub/Commercial/pixel_SG/mcfg_sw.mbn
+deleted file mode 100644
+index 6571d47..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/StarHub/Commercial/pixel_SG/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/TM/pixel_Commercial/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/TM/pixel_Commercial/mcfg_sw.mbn
+deleted file mode 100644
+index 812a3e8..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/SEA/TM/pixel_Commercial/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/TestSIM/pixel_TestSIM/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/TestSIM/pixel_TestSIM/mcfg_sw.mbn
+deleted file mode 100644
+index 7e48813..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/TestSIM/pixel_TestSIM/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/common/Ubigi/pixel_Ubigi/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/common/Ubigi/pixel_Ubigi/mcfg_sw.mbn
+deleted file mode 100644
+index 7daa1e2..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/common/Ubigi/pixel_Ubigi/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/common/WildCard/pixel_WildCard/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/common/WildCard/pixel_WildCard/mcfg_sw.mbn
+deleted file mode 100644
+index 3cc1344..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/Pixel/common/WildCard/pixel_WildCard/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/common/Default/sm8150.genp.prod/Default/mcfg_sw.mbn b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/common/Default/sm8150.genp.prod/Default/mcfg_sw.mbn
+deleted file mode 100644
+index d45c1ec..0000000
+Binary files a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/generic/common/Default/sm8150.genp.prod/Default/mcfg_sw.mbn and /dev/null differ
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/mbn_sw.dig b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/mbn_sw.dig
+deleted file mode 100644
+index 20dc6ff..0000000
+--- a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/mbn_sw.dig
++++ /dev/null
+@@ -1 +0,0 @@
+-T-^�H,��ɂ��S]F��@%��"����lR
+\ No newline at end of file
+diff --git a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/mbn_sw.txt b/prebuilt/common/etc/avium/volte/stock/mcfg_sw/mbn_sw.txt
+deleted file mode 100644
+index 344d4f3..0000000
+--- a/prebuilt/common/etc/avium/volte/stock/mcfg_sw/mbn_sw.txt
++++ /dev/null
+@@ -1,77 +0,0 @@
+-mcfg_sw/generic/Pixel/APAC/Airtel/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/APAC/DCM/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/APAC/IDEA/Commercial/pixel_IN/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/APAC/KDDI/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/APAC/Rakuten/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/APAC/Reliance/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/APAC/SBM/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/APAC/Vodafone/Commercial/pixel_IN/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/AUNZ/Optus/Commercial/pixel_AU/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/AUNZ/Telstra/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/AUNZ/Vodafone/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Bouygues/Commercial/pixel_France/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/DT/Commercial/pixel_NL/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/DT/VoLTE/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/EE/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/ESN/Commercial/pixel_UK/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Free/Commercial/pixel_Free/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/H3G/Commercial/pixel_UK/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/ID/Commercial/pixel_UK/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_France/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Orange/Commercial/pixel_Spain/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/SFR/Commercial/pixel_FR/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Swisscom/Commercial/pixel_Swiss/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/TIM/Commercial/pixel_Italy/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_DE/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Telefonica/Commercial/pixel_UK/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Vodafone/Lab/VoLTE/pixel_Germany/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Germany/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Italy/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Netherlands/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Spain/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_Turkey/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/EU/Vodafone/VoLTE/pixel_UK/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/ATT/pixel_FirstNet/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/ATT/pixel_VoLTE/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Bell/Commercial/pixel_CA/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Bell_mvno/Lucky/pixel_CA/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Bell_mvno/MTS/pixel_CA/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Bell_mvno/Solo_PC/pixel_CA/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/CBRS/pixel_CBRS/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/CBRS_Chatr/pixel_CBRS_Chatr/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/CSpire/VoLTE/pixel_CSpire/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Cellcom/pixel_Cellcom/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Cellcom_Core/pixel_Cellcom_Core/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Cricket/pixel_Cricket/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Freedom/pixel_VoLTE/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Inland/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/LLA/pixel_LLA/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Rogers/Commercial/pixel_CA/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Chatr/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_TbayCity/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Rogers_mvno/pixel_Ztar/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Spectrum_Data/pixel_Spectrum_Data/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Sprint/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Sprint_FI/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Sprint_Fi_data/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/TMO/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/TMO_FI/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/TMO_RCS_Test/pixel_TMO_RCS_Test/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Telus/Commercial/pixel_CA/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Telus/Koodo/pixel_CA/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Telus/Lab/pixel_CA/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/USCC/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/USCC_FI/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Verizon/pixel_hVoLTE/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Videotron/pixel_VoLTE/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/NA/Visible/pixel_Visible/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/PTCRB/pixel_PTCRB/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/SEA/ChunghwaTel/Commercial/pixel_TW/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/SEA/FarEastOne/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/SEA/Singtel/Commercial/pixel_Singapore/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/SEA/StarHub/Commercial/pixel_SG/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/SEA/TM/pixel_Commercial/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/TestSIM/pixel_TestSIM/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/common/Ubigi/pixel_Ubigi/mcfg_sw.mbn
+-mcfg_sw/generic/Pixel/common/WildCard/pixel_WildCard/mcfg_sw.mbn
+-mcfg_sw/generic/common/Default/sm8150.genp.prod/Default/mcfg_sw.mbn
+\ No newline at end of file
